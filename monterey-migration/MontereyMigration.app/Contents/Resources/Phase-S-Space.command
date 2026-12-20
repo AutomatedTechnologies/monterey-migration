@@ -1,5 +1,5 @@
 #!/bin/bash
-# Phase-S-Space.command — space phase (0.2.1). Dry run first.
+# Phase-S-Space.command — space phase (0.2.2). Dry run first.
 #
 # Rig fact behind this phase (inventory 2026-12-20 02:04 EST):
 # Catalina 10.15.8 boots from the internal disk, whose APFS
@@ -16,11 +16,19 @@
 # documented CoreStorage command
 #   diskutil coreStorage resizeStack <LV-UUID> <PV-UUID> <bytes>B APFS Monterey 0b
 # after typed ARM. The internal disk, the Ubuntu stack, and
-# external1TB data beyond this phase's marker file are not
-# written. The booter partitions are never written by name;
-# diskutil may move the external1TB booter automatically when its
-# PV shrinks, and read-back accounts for both booters. The
-# identity fingerprint (LV/PV identifiers and UUIDs, volume UUID,
+# external1TB data are not written by this phase. The booter
+# partitions are never written by name; diskutil may move the
+# external1TB booter automatically when its PV shrinks, and
+# read-back accounts for both booters. The resume marker lives in the state dir
+# (~/Library/Logs/AcademyMontereyMigration/space-phase.marker),
+# bound to the surgery disk by LV/PV/volume UUIDs and the hash
+# of the planned resizeStack command, and its writability is
+# probed in the dry run before ARM. (0.2.1 put the marker at
+# the external1TB volume root; rig evidence 2026-12-20 13:44
+# EST: that root is not user-writable and the failure surfaced
+# only after ARM+OVERRIDE. A legacy root marker, if one ever
+# exists, still guards.) The identity fingerprint (LV/PV
+# identifiers and UUIDs, volume UUID,
 # exact sizes, whole disks, Ubuntu stack, boot container,
 # booters, internal signature, external sequence) is re-verified
 # immediately before the write, and the layout is read back after
@@ -37,7 +45,8 @@ mm_gates_basic
 
 mm_layout_inventory
 mm_layout_print
-MARKER="$EXTERNAL_MOUNT/.AcademyMontereySpace"
+MARKER="$STATE_DIR/space-phase.marker"
+LEGACY_MARKER="$EXTERNAL_MOUNT/.AcademyMontereySpace"
 
 # --- Already provisioned / ambiguous Monterey states ---
 if [ "$MON_COUNT" -gt 1 ]; then
@@ -56,9 +65,13 @@ if [ "$MON_ROUTE" = "own-container" ]; then
   mm_monterey_position_ok || mm_fail "Monterey container $MON_CONTAINER exists but is not in the recorded position between the external1TB and Ubuntu physical volumes. Sequence seen: $EXT_SEQUENCE. Refusing to call this provisioned or to shrink anything. Nothing was changed."
   if [ "$MON_FREE_BYTES" -ge $(( MIN_FREE_GB * 1000000000 )) ]; then
     echo "Already provisioned: Monterey volume $MON_VOLUME_ID in its own external container $MON_CONTAINER with $(mm_gb_of "$MON_FREE_BYTES") GB free ($MON_FREE_BYTES bytes), at or above the ${MIN_FREE_GB} GB floor, between the external1TB and Ubuntu physical volumes. Space phase is complete; no shrink will run again. Next: phase A, then phase B."
-    if [ -f "$MARKER" ] || { mm_space_state_partial && ! mm_space_state_completed; }; then
-      rm -f "$MARKER"
-      echo "Reconciled: stale space-phase marker removed and completion recorded from the verified provisioned layout; no shrink ran."
+    if [ -e "$MARKER" ] || [ -L "$MARKER" ] || [ -e "$LEGACY_MARKER" ] || [ -L "$LEGACY_MARKER" ] || { mm_space_state_partial && ! mm_space_state_completed; }; then
+      rm -f "$MARKER" 2>/dev/null; rm -f "$LEGACY_MARKER" 2>/dev/null
+      if [ -e "$MARKER" ] || [ -L "$MARKER" ] || [ -e "$LEGACY_MARKER" ] || [ -L "$LEGACY_MARKER" ]; then
+        echo "Reconciled: completion recorded from the verified provisioned layout; no shrink ran. A stale marker could not be removed (state marker present: $([ -f "$MARKER" ] && echo yes || echo no); legacy root marker present: $([ -f "$LEGACY_MARKER" ] && echo yes || echo no)) — it does not block the provisioned state, but report it."
+      else
+        echo "Reconciled: stale space-phase marker removed and completion recorded from the verified provisioned layout; no shrink ran."
+      fi
       mm_state "SPACE_PHASE_COMPLETED reconciled=already-provisioned-rerun ext_lv=$EXT_LV_ID ext_lv_bytes=$EXT_LV_SIZE_BYTES ext_pv=$EXT_PV_ID monterey_container=$MON_CONTAINER monterey_volume=$MON_VOLUME_ID monterey_free_bytes=$MON_FREE_BYTES boot_container=$BOOT_CONTAINER ubuntu_pv=$UBUNTU_PV_ID"
     fi
     mm_state "SPACE_PHASE_ALREADY_PROVISIONED container=$MON_CONTAINER volume=$MON_VOLUME_ID free_bytes=$MON_FREE_BYTES"
@@ -86,8 +99,8 @@ echo "Gate ubuntu-present: PASS (Ubuntu LV $UBUNTU_LV_ID on PV $UBUNTU_PV_ID, $(
 if mm_space_state_completed; then
   mm_fail "State file records SPACE_PHASE_COMPLETED but no Monterey container is visible now. Refusing a second shrink; the layout needs owner inspection (diskutil list; diskutil apfs list; diskutil coreStorage list). Nothing was changed."
 fi
-if [ -f "$MARKER" ]; then
-  mm_fail "Space-phase marker $MARKER exists but no Monterey container is present — a previous run stopped mid-surgery. Refusing a second shrink; inspect with: diskutil list, diskutil apfs list, and diskutil coreStorage list. Nothing was changed."
+if [ -e "$MARKER" ] || [ -L "$MARKER" ] || [ -e "$LEGACY_MARKER" ] || [ -L "$LEGACY_MARKER" ]; then
+  mm_fail "Space-phase marker exists ($MARKER or legacy $LEGACY_MARKER) but no Monterey container is present — a previous run stopped mid-surgery. Refusing a second shrink; inspect with: diskutil list, diskutil apfs list, and diskutil coreStorage list. Nothing was changed."
 fi
 
 # --- Recorded size classes ---
@@ -118,6 +131,18 @@ if [ "$EXT_FREE_BYTES" -lt "$SPACE_EXT_MIN_FREE_BYTES" ]; then
 fi
 echo "Gate external-free: PASS ($(mm_gb_of "$EXT_FREE_BYTES") GB free on external1TB by df; shrink ${SPACE_SHRINK_GB} GB leaves at least 50 GB free there)"
 
+# --- Writability probes, dry run, before ARM (0.2.2) ---
+# Marker/state writability and a viable staging route for
+# phases A/B are knowable now; both STOP here, never after
+# ARM+OVERRIDE and never after disk surgery.
+mm_gate_state_writable
+mm_resolve_work_dir || mm_fail "${RESOLVE_ERROR:+$RESOLVE_ERROR }No writable staging work-dir route on $EXTERNAL_MOUNT for phases A/B (volume root not user-writable, no writable Academy folder, current account not admin for sudo-create). Refusing disk surgery that would strand staging; this STOP is in the dry run, before ARM. Nothing was changed."
+mm_work_route_line
+mm_gate_admin "phases B and E (staged-app installs, EFI copy, USB erase, root patching), which follow this surgery"
+mm_work_dir_content_gate
+echo "Gate staging-content: PASS (staging work dir contents, if any, are MontereyMigration artifacts only; checked before surgery so staging cannot strand on a knowable content defect)"
+echo "Staging work dir for phases A/B: $WORK_DIR (route $WORK_ROUTE; created after phase A ARM, not written by phase S)"
+
 mm_gate_backup
 
 # --- Dry-run plan: exact command, byte sizes, expected post-state ---
@@ -129,9 +154,9 @@ echo "  diskutil coreStorage resizeStack $EXT_LV_UUID $EXT_PV_UUID ${NEW_EXT_LV_
 echo "That is: shrink the external1TB logical volume $EXT_LV_ID from $EXT_LV_SIZE_BYTES bytes to $NEW_EXT_LV_BYTES bytes (shrink $SPACE_SHRINK_BYTES bytes), shrink its physical volume $EXT_PV_ID on external disk $EXT_WHOLE by the same amount in the same operation, and create an APFS partition named $TARGET_VOLUME filling the freed gap. The size argument is the new LV size; partition alignment may make the measured shrink differ by a small amount, and read-back requires 95-105 GB."
 echo "Expected post-state: external sequence EFI, external1TB PV (about 849.9 GB), Monterey APFS partition (about 100 GB, Monterey volume), booter, Ubuntu PV ($UBUNTU_PV_SIZE_BYTES bytes, unchanged), booter — or with the external1TB booter immediately after its PV and the Monterey partition after the booter, because diskutil moves the associated booter automatically. Either order verifies; both booters ($BOOTER_COUNT, sizes:$BOOTER_SIG) must still be accounted, Ubuntu must be unchanged in size and after the Monterey partition, and the internal disk $INTERNAL_WHOLE must be unchanged."
 echo "Rollback: boot Catalina from the internal disk; Monterey volume/container deletion is a command-line owner-ruled procedure in README.md, never automated here. Never delete Ubuntu, external1TB, either booter, or the internal container. Deleting the Monterey container does not grow external1TB back."
-echo "The internal Catalina container, the Ubuntu stack, and external1TB data beyond the marker file are not written. No other resize, erase, or delete command runs in this phase."
+echo "The internal Catalina container, the Ubuntu stack, and external1TB data is not written; the resume marker is written in the state dir, bound by UUIDs and planned-command hash. No other resize, erase, or delete command runs in this phase."
 
-if ! mm_arm "run exactly: diskutil coreStorage resizeStack $EXT_LV_UUID $EXT_PV_UUID ${NEW_EXT_LV_BYTES}B APFS $TARGET_VOLUME 0b — shrink external1TB LV+PV by 100 GB and create the Monterey APFS container/volume in the freed gap on external disk $EXT_WHOLE. Internal disk, Ubuntu stack, and booters are not written by name; external1TB data is untouched beyond the marker file."; then
+if ! mm_arm "run exactly: diskutil coreStorage resizeStack $EXT_LV_UUID $EXT_PV_UUID ${NEW_EXT_LV_BYTES}B APFS $TARGET_VOLUME 0b — shrink external1TB LV+PV by 100 GB and create the Monterey APFS container/volume in the freed gap on external disk $EXT_WHOLE. Internal disk, Ubuntu stack, and booters are not written by name; external1TB data is untouched; the resume marker goes in the state dir."; then
   exit 0
 fi
 
@@ -148,14 +173,18 @@ mm_layout_inventory
 mm_fingerprint
 [ "$FINGERPRINT" = "$PRE_FINGERPRINT" ] || mm_fail "Identity fingerprint drifted between the dry run and the write (was $PRE_FINGERPRINT, now $FINGERPRINT). Refusing to shrink a swapped or changed stack. Nothing was changed."
 [ "$MON_COUNT" = 0 ] || mm_fail "A Monterey volume appeared between the dry run and the write (count $MON_COUNT). Refusing a second provision. Nothing was changed."
-if mm_space_state_completed || [ -f "$MARKER" ]; then
+if mm_space_state_completed || [ -e "$MARKER" ] || [ -L "$MARKER" ] || [ -e "$LEGACY_MARKER" ] || [ -L "$LEGACY_MARKER" ]; then
   mm_fail "Space phase already recorded or marked before the write. Refusing a second shrink. Nothing was changed."
 fi
 [ "$EXT_LOCATION" = "External" ] || mm_fail "external1TB Device Location drifted to '${EXT_LOCATION:-unknown}' before the write. Nothing was changed."
 [ "$EXT_FREE_BYTES" -ge "$SPACE_EXT_MIN_FREE_BYTES" ] || mm_fail "external1TB free space fell to $(mm_gb_of "$EXT_FREE_BYTES") GB ($EXT_FREE_BYTES bytes by df) before the write, below the ${SPACE_EXT_MIN_FREE_GB} GB required. Refusing to shrink. Nothing was changed."
 echo "Gate fingerprint: PASS (LV $EXT_LV_ID/$EXT_LV_UUID, PV $EXT_PV_ID/$EXT_PV_UUID, volume UUID $EXT_UUID, exact sizes, Ubuntu stack, boot container, booters, internal signature, and sequence unchanged immediately before write; free space re-verified)"
 
-echo "started $(date) version=$MM_VERSION ext_lv=$EXT_LV_ID ext_lv_uuid=$EXT_LV_UUID ext_pv=$EXT_PV_ID ext_pv_uuid=$EXT_PV_UUID ext_whole=$EXT_WHOLE orig_lv_bytes=$PRE_EXT_LV_SIZE orig_pv_bytes=$PRE_EXT_PV_SIZE" > "$MARKER" || mm_fail "Cannot write space-phase marker on $EXTERNAL_MOUNT. Refusing surgery without a resume guard. Nothing was changed."
+[ ! -L "$MARKER" ] || mm_fail "Space-phase marker path $MARKER is a symlink. Refusing to write through it. Nothing was changed."
+PLANNED_CMD="diskutil coreStorage resizeStack $EXT_LV_UUID $EXT_PV_UUID ${NEW_EXT_LV_BYTES}B APFS $TARGET_VOLUME 0b"
+PLANNED_CMD_SHA256=$(printf '%s' "$PLANNED_CMD" | shasum -a 256 | awk '{print $1}')
+echo "started $(date) version=$MM_VERSION ext_lv=$EXT_LV_ID ext_lv_uuid=$EXT_LV_UUID ext_pv=$EXT_PV_ID ext_pv_uuid=$EXT_PV_UUID ext_vol_uuid=$EXT_UUID ext_whole=$EXT_WHOLE orig_lv_bytes=$PRE_EXT_LV_SIZE orig_pv_bytes=$PRE_EXT_PV_SIZE planned_cmd_sha256=$PLANNED_CMD_SHA256 planned_cmd=\"$PLANNED_CMD\"" > "$MARKER" || mm_fail "Cannot write space-phase marker at $MARKER (probed writable in the dry run; the volume changed under the run). Refusing surgery without a resume guard. Nothing was changed."
+echo "Gate marker: PASS (resume marker written at $MARKER, bound to LV $EXT_LV_UUID, PV $EXT_PV_UUID, volume $EXT_UUID, planned-command SHA-256 $PLANNED_CMD_SHA256)"
 mm_state "SPACE_PHASE_STARTED ext_lv=$EXT_LV_ID ext_lv_uuid=$EXT_LV_UUID ext_pv=$EXT_PV_ID ext_pv_uuid=$EXT_PV_UUID ext_whole=$EXT_WHOLE orig_lv_bytes=$PRE_EXT_LV_SIZE new_lv_bytes=$NEW_EXT_LV_BYTES"
 
 # --- The single surgery command. No sudo, following the Catalina

@@ -1,4 +1,4 @@
-# common.sh — shared gates for MontereyMigration phases S/A/B/E/D (0.2.1).
+# common.sh — shared gates for MontereyMigration phases S/A/B/E/D (0.2.2).
 # Bash 3.2 compatible (stock macOS). Sourced, never executed directly.
 # Test hooks (off-machine gate tests only): MONTEREY_TEST_MODEL,
 # MONTEREY_TEST_OS_VERSION, MONTEREY_TEST_OS_BUILD,
@@ -9,7 +9,12 @@
 # MONTEREY_TEST_HELPER, and the path redirects
 # MONTEREY_STATE_DIR, MONTEREY_WORK_DIR, MONTEREY_INSTALLER_APP,
 # MONTEREY_OCLP_APP, MONTEREY_JAVADISTRO_APP, MONTEREY_VOLUMES_DIR,
-# MONTEREY_TARGET_MOUNT, MONTEREY_EXTERNAL_MOUNT. Every one of those
+# MONTEREY_TARGET_MOUNT, MONTEREY_EXTERNAL_MOUNT,
+# MONTEREY_TEST_ADMIN (yes/no), MONTEREY_TEST_UNWRITABLE (colon-
+# separated path suffixes the writability probe must treat as
+# permission-denied, simulating rig volume-root ownership in
+# off-machine tests that run as root), MONTEREY_TEST_UNREADABLE
+# (same, for directory listing). Every one of those
 # is INERT unless the test-mode marker file
 # ~/.academy-monterey-migration-test-mode exists: environment alone
 # cannot trigger them on the rig, and the marker must never be
@@ -33,10 +38,12 @@ if [ "$MM_TEST_MODE" != 1 ]; then
     MONTEREY_TEST_HELPER MONTEREY_STATE_DIR \
     MONTEREY_WORK_DIR MONTEREY_INSTALLER_APP MONTEREY_OCLP_APP \
     MONTEREY_JAVADISTRO_APP MONTEREY_VOLUMES_DIR \
-    MONTEREY_TARGET_MOUNT MONTEREY_EXTERNAL_MOUNT
+    MONTEREY_TARGET_MOUNT MONTEREY_EXTERNAL_MOUNT \
+    MONTEREY_TEST_ADMIN MONTEREY_TEST_UNWRITABLE \
+    MONTEREY_TEST_UNREADABLE
 fi
 
-MM_VERSION="0.2.1"
+MM_VERSION="0.2.2"
 EXPECTED_MODEL="MacBookAir5,2"
 TARGET_OS="12.7.6"
 TARGET_BUILD="21H1320"
@@ -84,12 +91,106 @@ VOLUMES_DIR="${MONTEREY_VOLUMES_DIR:-/Volumes}"
 
 mm_init() { # $1 = phase letter
   PHASE_LETTER="$1"
+  if [ -L "$STATE_DIR" ] || [ -L "$STATE_DIR/state.txt" ] || [ -L "$STATE_DIR/phase-$1.log" ]; then
+    echo "STOP: state path under $STATE_DIR is a symlink. Refusing to write logs/state through a redirect."
+    exit 1
+  fi
   mkdir -p "$STATE_DIR" || { echo "STOP: cannot create state dir $STATE_DIR"; exit 1; }
   LOG="$STATE_DIR/phase-$1.log"
   exec > >(tee -a "$LOG") 2>&1
   echo "=== MontereyMigration $MM_VERSION phase $1 — MacBookAir5,2 to macOS Monterey $TARGET_OS (build $TARGET_BUILD) ==="
   echo "Date: $(date)  Log: $LOG  State: $STATE"
   echo "PERMANENT FLAGS: Monterey is unsupported by Apple on this model; SIP stays lowered on the Monterey volume; root patches are wiped by macOS updates and must be reapplied; no delta updates; Monterey security updates ended 2024-07-29."
+}
+
+# Writability probe (0.2.2 remedy): every path any phase writes
+# is probed in that phase's dry run, before ARM is offered, by
+# creating and removing a probe file in the exact directory.
+# The 0.2.1 defect was a knowable constraint surfacing after
+# ARM+OVERRIDE: the space marker at the external1TB volume root
+# was permission-denied on the rig (root-owned Time Machine
+# destination volume). [ -w ] alone is not evidence; only a
+# created-and-removed probe file is.
+mm_probe_writable_dir() { # $1 dir; returns 0 iff probe file created+removed
+  [ -d "$1" ] || return 1
+  if [ -n "${MONTEREY_TEST_UNWRITABLE:-}" ]; then
+    _oldifs=$IFS; IFS=:
+    for _suf in $MONTEREY_TEST_UNWRITABLE; do
+      IFS=$_oldifs
+      case "$1" in *"$_suf") return 1 ;; esac
+      IFS=:
+    done
+    IFS=$_oldifs
+  fi
+  _probe="$1/.AcademyMontereyProbe.$$"
+  # noclobber: a pre-existing probe path (including a symlink
+  # planted to redirect the write) fails the probe instead of
+  # being followed or truncated.
+  ( set -C; printf 'probe\n' > "$_probe" ) 2>/dev/null || return 1
+  rm -f "$_probe" 2>/dev/null
+  [ ! -e "$_probe" ]
+}
+# Admin membership, checked in dry run wherever a phase's writes
+# need sudo (installer apps, EFI copy, USB erase, root patch, or
+# creating the package staging dir on a root-owned volume root).
+# A non-admin account is a dry-run STOP, never an after-ARM
+# surprise at a password prompt that cannot succeed.
+mm_is_admin() {
+  if [ -n "${MONTEREY_TEST_ADMIN:-}" ]; then
+    [ "$MONTEREY_TEST_ADMIN" = "yes" ]; return
+  fi
+  case " $(id -Gn 2>/dev/null) " in *" admin "*) return 0 ;; *) return 1 ;; esac
+}
+mm_gate_admin() { # $1 = what needs sudo
+  if mm_is_admin; then
+    echo "Gate admin: PASS (current account is in the admin group; $1 will prompt for the admin password after ARM)"
+  else
+    mm_fail "Current account is not in the admin group, and $1 requires sudo. Log in as an admin account and re-run. Nothing was changed."
+  fi
+}
+# State/log dir probe: mm_init already writes the phase log
+# there; this gate line makes writability explicit in the dry
+# run before ARM, for every phase.
+mm_gate_state_writable() {
+  if mm_probe_writable_dir "$STATE_DIR"; then
+    echo "Gate state-writable: PASS (probe file created and removed in $STATE_DIR; logs, state, and the space-phase marker live there)"
+  else
+    mm_fail "State dir $STATE_DIR is not writable (probe file could not be created and removed). Logs, state, and the resume marker cannot be recorded; refusing before ARM. Nothing was changed."
+  fi
+}
+
+
+# Directory emptiness with unreadable distinguished from empty:
+# ls on an unreadable directory fails, and treating that as
+# empty would route sudo chown onto a folder whose contents
+# were never inspected. Returns 0 only when listing succeeds
+# and shows no entries.
+mm_dir_empty() { # $1 dir
+  [ -d "$1" ] || return 1
+  if [ -n "${MONTEREY_TEST_UNREADABLE:-}" ]; then
+    _oldifs=$IFS; IFS=:
+    for _suf in $MONTEREY_TEST_UNREADABLE; do
+      IFS=$_oldifs
+      case "$1" in *"$_suf") return 1 ;; esac
+      IFS=:
+    done
+    IFS=$_oldifs
+  fi
+  _entries=$(ls -A "$1" 2>/dev/null) || return 1
+  [ -z "$_entries" ]
+}
+mm_dir_readable() { # $1 dir
+  [ -d "$1" ] && [ -r "$1" ] || return 1
+  if [ -n "${MONTEREY_TEST_UNREADABLE:-}" ]; then
+    _oldifs=$IFS; IFS=:
+    for _suf in $MONTEREY_TEST_UNREADABLE; do
+      IFS=$_oldifs
+      case "$1" in *"$_suf") return 1 ;; esac
+      IFS=:
+    done
+    IFS=$_oldifs
+  fi
+  ls -A "$1" >/dev/null 2>&1
 }
 
 mm_fail() { echo "STOP: $1"; echo "state=STOPPED version=$MM_VERSION reason=$1" >> "$STATE"; exit 1; }
@@ -291,7 +392,7 @@ mm_gates_ab() {
 # Typed ARM, then backup OVERRIDE if the backup gate warned.
 # Returns 0 when armed, 1 when the operator declined (clean exit).
 mm_arm() { # $1 = one-line plan summary
-  echo "DRY RUN complete. No changes made."
+  echo "DRY RUN complete. No partition, volume, download, or install changes were made; dry-run writes are only the phase log/state lines and probe files created and removed in the directories named above."
   echo "Plan: $1"
   printf "Type ARM to proceed, anything else to stop: "
   # IFS= keeps leading/trailing whitespace, so a whitespace-padded
@@ -340,5 +441,5 @@ mm_verify_installer_signature() { # $1 pkg path
   echo "Gate installer-signature: PASS (Apple signer present)"
 }
 
-# Rig-layout inventory, space gate, and staging plan (0.2.1).
+# Rig-layout inventory, space gate, and staging plan (0.2.2).
 . "$RES/lib/space.sh"

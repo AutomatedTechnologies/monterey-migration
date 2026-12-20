@@ -30,7 +30,7 @@ if ! mm_arm "download the two pinned artifacts above into $WORK_DIR on $STAGING_
   exit 0
 fi
 
-mkdir -p "$WORK_DIR" || mm_fail "Cannot create work dir $WORK_DIR."
+mm_ensure_work_dir
 
 fetch_pinned() { # $1 url, $2 dest, $3 size, $4 algo, $5 hash, $6 label
   if [ -f "$2" ] && [ "$(file_size "$2")" = "$3" ]; then

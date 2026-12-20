@@ -12,7 +12,7 @@ BASE = Path(__file__).resolve().parent.parent
 PKG = BASE / "monterey-migration"
 APP = PKG / "MontereyMigration.app"
 RES = APP / "Contents" / "Resources"
-ZIP = BASE / "MontereyMigration-0.2.1.zip"
+ZIP = BASE / "MontereyMigration-0.2.2.zip"
 FIXED_DATE = (2026, 12, 20, 2, 11, 0)
 
 for doc in ("README.md", "PIN.md", "PHASE-C.md"):

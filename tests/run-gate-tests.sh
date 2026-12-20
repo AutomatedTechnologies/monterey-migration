@@ -1,5 +1,5 @@
 #!/bin/bash
-# Gate tests for MontereyMigration 0.2.1 phases S/A/B/E/D + menu.
+# Gate tests for MontereyMigration 0.2.2 phases S/A/B/E/D + menu.
 # Stubbed macOS commands; fixture is the real rig inventory read
 # back 2026-12-20 02:04 EST (Catalina internal; external
 # CoreStorage stacks external1TB + Ubuntu with booters; no APFS
@@ -171,6 +171,7 @@ EOF
     MONTEREY_TEST_CONTAINER="disk1"
     MONTEREY_TEST_BOOT_WHOLE="disk1"
     MONTEREY_EXTERNAL_MOUNT="$TMP/external1TB"
+    MONTEREY_TEST_ADMIN="yes"
     MONTEREY_VOLUMES_DIR="$TMP/volumes"
   )
   STUB_DRIFT=0; STUB_DRIFT_FREE=0; STUB_RESIZE_FAIL=0; STUB_SIGNER=good; STUB_HASH=good; STUB_OCLP_MODE=good
@@ -425,7 +426,7 @@ fixture_after() { # $1 F_STATE for after
 b_fixtures() { # $1 installer app version, $2 OCLP app version
   mkdir -p "$TMP/external1TB/MontereyMigrationWork" \
     "$TMP/external1TB/Applications/Install macOS Monterey.app/Contents/Resources" \
-    "$TMP/external1TB/Applications/OpenCore-Patcher.app/Contents/MacOS" \
+    "$TMP/external1TB/Library/Application Support/Dortania/OpenCore-Patcher.app/Contents/MacOS" \
     "$TMP/volumes/usbvol"
   sparse "$TMP/external1TB/MontereyMigrationWork/OpenCore-Patcher.pkg" 738123145
   sparse "$TMP/external1TB/MontereyMigrationWork/InstallAssistant.pkg" 12409187001
@@ -436,8 +437,8 @@ echo "Install media now available"
 EOF
   chmod +x "$TMP/external1TB/Applications/Install macOS Monterey.app/Contents/Resources/createinstallmedia"
   write_plist "$TMP/external1TB/Applications/Install macOS Monterey.app" "$1"
-  write_plist "$TMP/external1TB/Applications/OpenCore-Patcher.app" "$2"
-  cat > "$TMP/external1TB/Applications/OpenCore-Patcher.app/Contents/MacOS/OpenCore-Patcher" <<'EOF'
+  write_plist "$TMP/external1TB/Library/Application Support/Dortania/OpenCore-Patcher.app" "$2"
+  cat > "$TMP/external1TB/Library/Application Support/Dortania/OpenCore-Patcher.app/Contents/MacOS/OpenCore-Patcher" <<'EOF'
 #!/bin/bash
 echo "$0 $*" >> "$STUB_STATE/oclp-calls"
 case "$1" in
@@ -482,7 +483,7 @@ case "$1" in
 esac
 exit 0
 EOF
-  chmod +x "$TMP/external1TB/Applications/OpenCore-Patcher.app/Contents/MacOS/OpenCore-Patcher"
+  chmod +x "$TMP/external1TB/Library/Application Support/Dortania/OpenCore-Patcher.app/Contents/MacOS/OpenCore-Patcher"
   ln -sfn "$TMP/volumes" "$TMP/stubstate/volumes-link"
   printf '%s' "$TMP/volumes" > "$TMP/stubstate/volumes-path"
   EXTRA+=(MONTEREY_USB_DEVICE="/dev/disk9" MONTEREY_USB_VOLUME="$TMP/volumes/usbvol")
@@ -497,7 +498,7 @@ check "S dry-run decline exits clean" "$([ $RC = 0 ] && contains 'Gate layout: P
 setup_case; F_STATE=pre fixture "$TMP/stubstate"; F_STATE=post1 fixture_after post1
 OUT=$(run_phase Phase-S-Space.command "ARM
 "); RC=$?
-check "S armed resizeStack order APFS-before-booter read-back PASS" "$([ $RC = 0 ] && contains 'Gate space-readback: PASS' && contains 'Phase S resolved' && grep -q 'coreStorage resizeStack' "$TMP/stubstate/resize-calls" && [ ! -f "$TMP/stubstate/plain-resize-calls" ] && [ ! -f "$TMP/external1TB/.AcademyMontereySpace" ]; echo $?)"
+check "S armed resizeStack order APFS-before-booter read-back PASS" "$([ $RC = 0 ] && contains 'Gate space-readback: PASS' && contains 'Phase S resolved' && grep -q 'coreStorage resizeStack' "$TMP/stubstate/resize-calls" && [ ! -f "$TMP/stubstate/plain-resize-calls" ] && [ ! -f "$TMP/state/space-phase.marker" ]; echo $?)"
 
 setup_case; F_STATE=pre fixture "$TMP/stubstate"; fixture_after post2
 OUT=$(run_phase Phase-S-Space.command "ARM
@@ -559,22 +560,22 @@ check "S free-space drop before write STOPs" "$([ $RC != 0 ] && contains 'free s
 setup_case; F_STATE=pre fixture "$TMP/stubstate"; STUB_RESIZE_FAIL=1
 OUT=$(run_phase Phase-S-Space.command "ARM
 "); RC=$?
-check "S resizeStack failure no-change marker removed" "$([ $RC != 0 ] && contains 'read-back proves nothing changed' && [ ! -f "$TMP/external1TB/.AcademyMontereySpace" ]; echo $?)"
+check "S resizeStack failure no-change marker removed" "$([ $RC != 0 ] && contains 'read-back proves nothing changed' && [ ! -f "$TMP/state/space-phase.marker" ]; echo $?)"
 
 setup_case; F_STATE=pre fixture "$TMP/stubstate"; fixture_after post1; STUB_RESIZE_FAIL=1
 OUT=$(run_phase Phase-S-Space.command "ARM
 "); RC=$?
-check "S resizeStack failure with change is partial, marker left" "$([ $RC != 0 ] && contains 'cannot prove nothing changed' && [ -f "$TMP/external1TB/.AcademyMontereySpace" ]; echo $?)"
+check "S resizeStack failure with change is partial, marker left" "$([ $RC != 0 ] && contains 'cannot prove nothing changed' && [ -f "$TMP/state/space-phase.marker" ]; echo $?)"
 
 setup_case; F_STATE=pre fixture "$TMP/stubstate"; fixture_after post-ubuntu-changed
 OUT=$(run_phase Phase-S-Space.command "ARM
 "); RC=$?
-check "S read-back Ubuntu size mismatch partial STOP" "$([ $RC != 0 ] && contains 'Read-back mismatch' && contains 'Ubuntu PV size' && [ -f "$TMP/external1TB/.AcademyMontereySpace" ]; echo $?)"
+check "S read-back Ubuntu size mismatch partial STOP" "$([ $RC != 0 ] && contains 'Read-back mismatch' && contains 'Ubuntu PV size' && [ -f "$TMP/state/space-phase.marker" ]; echo $?)"
 
 setup_case; F_STATE=pre fixture "$TMP/stubstate"; fixture_after wrong-order
 OUT=$(run_phase Phase-S-Space.command "ARM
 "); RC=$?
-check "S read-back wrong partition order partial STOP" "$([ $RC != 0 ] && contains 'STOP' && [ -f "$TMP/external1TB/.AcademyMontereySpace" ]; echo $?)"
+check "S read-back wrong partition order partial STOP" "$([ $RC != 0 ] && contains 'STOP' && [ -f "$TMP/state/space-phase.marker" ]; echo $?)"
 
 setup_case; F_STATE=post1 fixture "$TMP/stubstate"
 OUT=$(run_phase Phase-S-Space.command ""); RC=$?
@@ -596,16 +597,122 @@ OUT=$(run_phase Phase-S-Space.command "ARM
 check "S Monterey in internal container STOPs" "$([ $RC != 0 ] && contains 'internal Catalina container'; echo $?)"
 
 setup_case; F_STATE=pre fixture "$TMP/stubstate"
-echo "state=SPACE_PHASE_COMPLETED version=0.2.1" > "$TMP/state/state.txt"
+echo "state=SPACE_PHASE_COMPLETED version=0.2.2" > "$TMP/state/state.txt"
 OUT=$(run_phase Phase-S-Space.command "ARM
 "); RC=$?
 check "S completed-state guard STOPs second shrink" "$([ $RC != 0 ] && contains 'Refusing a second shrink'; echo $?)"
 
 setup_case; F_STATE=pre fixture "$TMP/stubstate"
-touch "$TMP/external1TB/.AcademyMontereySpace"
+touch "$TMP/state/space-phase.marker"
 OUT=$(run_phase Phase-S-Space.command "ARM
 "); RC=$?
 check "S marker guard STOPs second shrink" "$([ $RC != 0 ] && contains 'previous run stopped mid-surgery'; echo $?)"
+
+# 0.2.2 writability fixtures: rig evidence 2026-12-20 13:44 EST
+# (external1TB root permission-denied after ARM+OVERRIDE in
+# 0.2.1). MONTEREY_TEST_UNWRITABLE simulates root ownership;
+# off-machine tests run as root, where chmod would not deny.
+setup_case; F_STATE=pre fixture "$TMP/stubstate"; fixture_after post1
+mkdir -p "$TMP/external1TB/AcademyCatalinaUpgrade"
+EXTRA+=(MONTEREY_TEST_UNWRITABLE="/external1TB")
+OUT=$(run_phase Phase-S-Space.command "ARM
+"); RC=$?
+check "S unwritable volume root: state marker + Academy staging route, armed PASS" "$([ $RC = 0 ] && contains 'Gate state-writable: PASS' && contains 'AcademyCatalinaUpgrade folder and probed writable' && contains 'Gate marker: PASS' && contains 'Phase S resolved' && [ ! -f "$TMP/external1TB/.AcademyMontereySpace" ] && [ ! -f "$TMP/state/space-phase.marker" ]; echo $?)"
+
+setup_case; F_STATE=pre fixture "$TMP/stubstate"; fixture_after post1
+EXTRA+=(MONTEREY_TEST_UNWRITABLE="/external1TB:/AcademyCatalinaUpgrade")
+OUT=$(run_phase Phase-S-Space.command "ARM
+"); RC=$?
+check "S unwritable root+Academy, admin: sudo-create route disclosed pre-ARM, armed PASS" "$([ $RC = 0 ] && contains 'PASS-WITH-SUDO' && contains 'never the volume root' && contains 'Phase S resolved'; echo $?)"
+
+setup_case; F_STATE=pre fixture "$TMP/stubstate"
+EXTRA+=(MONTEREY_TEST_UNWRITABLE="/external1TB:/AcademyCatalinaUpgrade" MONTEREY_TEST_ADMIN="no")
+OUT=$(run_phase Phase-S-Space.command "ARM
+"); RC=$?
+check "S no writable staging route non-admin STOPs in dry run before ARM" "$([ $RC != 0 ] && contains 'No writable staging work-dir route' && contains 'before ARM' && not_contains 'Type ARM to proceed' && [ ! -f "$TMP/stubstate/resize-calls" ]; echo $?)"
+
+setup_case; F_STATE=pre fixture "$TMP/stubstate"
+touch "$TMP/external1TB/.AcademyMontereySpace"
+OUT=$(run_phase Phase-S-Space.command "ARM
+"); RC=$?
+check "S legacy root marker still guards second shrink" "$([ $RC != 0 ] && contains 'previous run stopped mid-surgery'; echo $?)"
+
+setup_case; F_STATE=post1 fixture "$TMP/stubstate"
+mkdir -p "$TMP/external1TB/AcademyCatalinaUpgrade"
+EXTRA+=(MONTEREY_TEST_UNWRITABLE="/external1TB")
+OUT=$(run_phase Phase-A-Fetch-Verify.command "no
+"); RC=$?
+check "A unwritable volume root selects Academy staging subdir in dry run" "$([ $RC = 0 ] && contains 'AcademyCatalinaUpgrade/MontereyMigrationWork' && contains 'Gate staging-space: PASS' && contains 'Gate state-writable: PASS'; echo $?)"
+
+setup_case; F_STATE=post1 fixture "$TMP/stubstate"
+EXTRA+=(MONTEREY_TEST_UNWRITABLE="/external1TB:/AcademyCatalinaUpgrade" MONTEREY_TEST_ADMIN="no")
+OUT=$(run_phase Phase-A-Fetch-Verify.command "ARM
+"); RC=$?
+check "A no writable staging route non-admin STOPs before ARM" "$([ $RC != 0 ] && contains 'No writable staging work-dir route' && not_contains 'Type ARM to proceed'; echo $?)"
+
+setup_case; F_STATE=pre fixture "$TMP/stubstate"
+mkdir -p "$TMP/external1TB/MontereyMigrationWork"; touch "$TMP/external1TB/MontereyMigrationWork/owner-file.txt"
+EXTRA+=(MONTEREY_TEST_UNWRITABLE="/external1TB:/MontereyMigrationWork")
+OUT=$(run_phase Phase-S-Space.command "ARM
+"); RC=$?
+check "S pre-existing non-empty unwritable work dir: no recursive chown route, dry-run STOP" "$([ $RC != 0 ] && not_contains 'Type ARM to proceed' && [ ! -f "$TMP/stubstate/resize-calls" ]; echo $?)"
+
+setup_case; F_STATE=pre fixture "$TMP/stubstate"
+mkdir -p "$TMP/external1TB/MontereyMigrationWork"; touch "$TMP/external1TB/MontereyMigrationWork/owner-file.txt"
+OUT=$(run_phase Phase-S-Space.command "ARM
+"); RC=$?
+check "S owner file in staging work dir STOPs before surgery" "$([ $RC != 0 ] && contains 'not a MontereyMigration artifact' && [ ! -f "$TMP/stubstate/resize-calls" ]; echo $?)"
+
+setup_case; F_STATE=post1 fixture "$TMP/stubstate"
+mkdir -p "$TMP/external1TB/MontereyMigrationWork"; touch "$TMP/external1TB/MontereyMigrationWork/.AcademyMontereyProbe.4242"
+OUT=$(run_phase Phase-A-Fetch-Verify.command "no
+"); RC=$?
+check "A stale probe leftover does not strand staging" "$([ $RC = 0 ] && contains 'Gate staging-space: PASS'; echo $?)"
+
+setup_case; F_STATE=pre fixture "$TMP/stubstate"
+mkdir -p "$TMP/external1TB/MontereyMigrationWork"; touch "$TMP/external1TB/MontereyMigrationWork/owner-file.txt"
+EXTRA+=(MONTEREY_TEST_UNWRITABLE="/external1TB:/MontereyMigrationWork" MONTEREY_TEST_UNREADABLE="/MontereyMigrationWork")
+OUT=$(run_phase Phase-S-Space.command "ARM
+"); RC=$?
+check "S unreadable non-empty work dir is not treated as empty for sudo route" "$([ $RC != 0 ] && not_contains 'Type ARM to proceed' && [ ! -f "$TMP/stubstate/resize-calls" ]; echo $?)"
+
+setup_case; F_STATE=pre fixture "$TMP/stubstate"; fixture_after post1
+mkdir -p "$TMP/external1TB/AcademyCatalinaUpgrade/MontereyMigrationWork"
+EXTRA+=(MONTEREY_TEST_UNWRITABLE="/external1TB:/AcademyCatalinaUpgrade")
+OUT=$(run_phase Phase-S-Space.command "ARM
+"); RC=$?
+check "S Academy subdir writable though parent unwritable selects Academy route" "$([ $RC = 0 ] && contains 'AcademyCatalinaUpgrade folder and probed writable' && contains 'Phase S resolved'; echo $?)"
+
+setup_case; F_STATE=pre fixture "$TMP/stubstate"
+mkdir -p "$TMP/elsewhere"; ln -s "$TMP/elsewhere" "$TMP/external1TB/MontereyMigrationWork"
+OUT=$(run_phase Phase-S-Space.command "ARM
+"); RC=$?
+check "S symlinked work dir is not a staging route" "$([ $RC != 0 ] && not_contains 'Type ARM to proceed' && [ ! -f "$TMP/stubstate/resize-calls" ]; echo $?)"
+
+setup_case; F_STATE=post1 fixture "$TMP/stubstate"
+mkdir -p "$TMP/external1TB/MontereyMigrationWork"; ln -s "$TMP/backupvol" "$TMP/external1TB/MontereyMigrationWork/OpenCore-Patcher.pkg"
+OUT=$(run_phase Phase-A-Fetch-Verify.command "ARM
+"); RC=$?
+check "A symlink entry in work dir STOPs" "$([ $RC != 0 ] && contains 'contains symlink' && not_contains 'Type ARM to proceed'; echo $?)"
+
+setup_case; F_STATE=post1 fixture "$TMP/stubstate"
+mkdir -p "$TMP/external1TB/MontereyMigrationWork/Build-Folder"; touch "$TMP/external1TB/MontereyMigrationWork/Build-Folder/owner-file.txt"
+OUT=$(run_phase Phase-A-Fetch-Verify.command "ARM
+"); RC=$?
+check "A owner file nested in Build-Folder STOPs" "$([ $RC != 0 ] && contains 'not the OpenCore build output'; echo $?)"
+
+setup_case; F_STATE=post1 fixture "$TMP/stubstate"
+ln -s "$TMP/backupvol" "$TMP/external1TB/Applications"
+OUT=$(run_phase Phase-A-Fetch-Verify.command "ARM
+"); RC=$?
+check "A symlinked Applications staging target STOPs" "$([ $RC != 0 ] && contains 'is a symlink' && not_contains 'Type ARM to proceed'; echo $?)"
+
+setup_case; F_STATE=post1 fixture "$TMP/stubstate"
+mkdir -p "$TMP/external1TB/MontereyMigrationWork/MontereyMigration.app/Contents/Resources"
+ln -s "$TMP/backupvol" "$TMP/external1TB/MontereyMigrationWork/MontereyMigration.app/Contents/Resources/Phase-E-RootPatch.command"
+OUT=$(run_phase Phase-A-Fetch-Verify.command "ARM
+"); RC=$?
+check "A staged app with symlinked phase E script STOPs" "$([ $RC != 0 ] && contains 'not this package'; echo $?)"
 
 setup_case; F_STATE=pre fixture "$TMP/stubstate"
 rm "$TMP/stubstate/tm-dest.txt" "$TMP/stubstate/tm-latest.txt"
@@ -819,7 +926,7 @@ e_fixtures() {
   mkdir -p "$TMP/external1TB/MontereyMigrationWork" "$TMP/sysapp/OpenCore-Patcher.app/Contents/MacOS"
   sparse "$TMP/external1TB/MontereyMigrationWork/OpenCore-Patcher.pkg" 738123145
   write_plist "$TMP/sysapp/OpenCore-Patcher.app" 2.5.1
-  cp "$TMP/external1TB/Applications/OpenCore-Patcher.app/Contents/MacOS/OpenCore-Patcher" \
+  cp "$TMP/external1TB/Library/Application Support/Dortania/OpenCore-Patcher.app/Contents/MacOS/OpenCore-Patcher" \
      "$TMP/sysapp/OpenCore-Patcher.app/Contents/MacOS/OpenCore-Patcher" 2>/dev/null || {
     printf '#!/bin/bash\necho "$*" >> "$STUB_STATE/oclp-calls"\necho patched\n' > "$TMP/sysapp/OpenCore-Patcher.app/Contents/MacOS/OpenCore-Patcher"
     chmod +x "$TMP/sysapp/OpenCore-Patcher.app/Contents/MacOS/OpenCore-Patcher"; }
@@ -939,8 +1046,8 @@ check "phase B build passes both disable flags" "$([ "$OUT" -ge 2 ]; echo $?)"
 OUT=$(grep -rn -i 'right-click' "$BASE/monterey-migration" || true)
 check "no right-click GUI step in shipped tree" "$([ -z "$OUT" ]; echo $?)"
 
-if [ -f "$BASE/MontereyMigration-0.2.1.zip" ]; then
-  OUT=$(python3 - "$BASE/MontereyMigration-0.2.1.zip" <<'PYEOF'
+if [ -f "$BASE/MontereyMigration-0.2.2.zip" ]; then
+  OUT=$(python3 - "$BASE/MontereyMigration-0.2.2.zip" <<'PYEOF'
 import sys, zipfile
 names = zipfile.ZipFile(sys.argv[1]).namelist()
 need = ["Phase-S-Space.command","Phase-A-Fetch-Verify.command","Phase-B-Installer-Media.command",
@@ -956,5 +1063,26 @@ else
   echo "SKIP: zip not built yet"
 fi
 
+# 0.2.2 verifier-5 fixtures
+setup_case; F_STATE=post1 fixture "$TMP/stubstate"
+mkdir -p "$TMP/external1TB/MontereyMigrationWork"
+ln -s /nonexistent-target "$TMP/external1TB/MontereyMigrationWork/Build-Folder"
+OUT=$(run_phase Phase-A-Fetch-Verify.command ""); RC=$?
+check "A content gate STOPs on dangling symlink entry" "$([ $RC != 0 ] && contains "contains symlink 'Build-Folder'"; echo $?)"
+setup_case; F_STATE=post1 fixture "$TMP/stubstate"
+mkdir -p "$TMP/external1TB/MontereyMigrationWork"
+echo owner > "$TMP/external1TB/MontereyMigrationWork/..owner-hidden"
+OUT=$(run_phase Phase-A-Fetch-Verify.command ""); RC=$?
+check "A content gate STOPs on ..hidden entry" "$([ $RC != 0 ] && contains "contains '..owner-hidden'"; echo $?)"
+setup_case; F_STATE=post1 fixture "$TMP/stubstate"
+mkdir -p "$TMP/external1TB/MontereyMigrationWork" "$TMP/external1TB/Library/Application Support/Dortania/OpenCore-Patcher.app" "$TMP/external1TB/Applications"
+ln -s "$TMP/external1TB/Library/Application Support/Dortania/OpenCore-Patcher.app" "$TMP/external1TB/Applications/OpenCore-Patcher.app"
+OUT=$(run_phase Phase-A-Fetch-Verify.command ""); RC=$?
+check "A re-run passes with OCLP Applications alias present" "$([ $RC = 0 ] && contains 'Gate staging-space: PASS'; echo $?)"
+setup_case; F_STATE=post1 fixture "$TMP/stubstate"
+mkdir -p "$TMP/external1TB/MontereyMigrationWork" "$TMP/external1TB/AcademyCatalinaUpgrade"
+echo owner > "$TMP/external1TB/MontereyMigrationWork/owner.txt"
+OUT=$(run_phase Phase-A-Fetch-Verify.command ""); RC=$?
+check "content-invalid cand1 falls back to Academy route" "$([ $RC = 0 ] && contains 'AcademyCatalinaUpgrade/MontereyMigrationWork'; echo $?)"
 echo "=== $PASS PASS, $FAIL FAIL ==="
 [ "$FAIL" = 0 ]

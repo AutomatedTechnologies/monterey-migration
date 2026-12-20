@@ -165,8 +165,12 @@ _mcontainer=$(info_field "$_minfo" "APFS Container")
 VOLUME_CONTAINER="$MON_CONTAINER"; VOLUME_ID="$MON_VOLUME_ID"
 echo "Gate target-volume: PASS (Monterey volume $VOLUME_ID provisioned by phase S in its own external container $VOLUME_CONTAINER, physical store $MON_PHYS_ID on $EXT_WHOLE; phase B will reuse it and will not run addVolume)"
 
+[ ! -L "$USB_VOLUME" ] || mm_fail "USB volume $USB_VOLUME is a symlink. Refusing to erase through a redirect. Nothing was changed."
 echo "OpenCore will be built by the OCLP command line and installed to EFI partition $EXT_EFI_ID on external physical disk $EXT_WHOLE; no OCLP GUI step exists."
-echo "Phase A artifacts expected in $WORK_DIR on $STAGING_ROUTE (re-verified after ARM, before any write)."
+echo "Phase A artifacts expected in $WORK_DIR on $STAGING_ROUTE (presence and pinned size checked now in the dry run; hash and signature re-verified after ARM, before any write)."
+[ -f "$OCLP_PKG" ] && [ ! -L "$OCLP_PKG" ] && [ "$(file_size "$OCLP_PKG")" = "$OCLP_SIZE" ] || mm_fail "OpenCore-Patcher.pkg is missing, symlinked, or not the pinned $OCLP_SIZE bytes at $OCLP_PKG. Run phase A first. Nothing was changed."
+[ -f "$INSTALLER_PKG" ] && [ ! -L "$INSTALLER_PKG" ] && [ "$(file_size "$INSTALLER_PKG")" = "$INSTALLER_SIZE" ] || mm_fail "InstallAssistant.pkg is missing, symlinked, or not the pinned $INSTALLER_SIZE bytes at $INSTALLER_PKG. Run phase A first. Nothing was changed."
+echo "Gate artifacts-present: PASS (both pinned packages present at exact size in $WORK_DIR)"
 echo "Installer app will be staged at $INSTALLER_APP (installer -target $INSTALL_TARGET); OpenCore-Patcher.app at $OCLP_APP."
 VOLUME_PLAN="reuse the existing Monterey volume $VOLUME_ID in container $VOLUME_CONTAINER (no addVolume, no partition change)"
 if ! mm_arm "install the Monterey installer app to $INSTALLER_APP and OpenCore-Patcher.app to $OCLP_APP (staging route $STAGING_ROUTE), build OpenCore by command line for $EXPECTED_MODEL and install it to EFI partition $EXT_EFI_ID on external physical disk $EXT_WHOLE, ERASE USB volume $USB_VOLUME on device $USB_DEVICE ($FP_MEDIA, ${FP_SIZE_GB} GB) as Monterey installer media, and $VOLUME_PLAN. The internal disk, Ubuntu stack, booters, and Catalina volume are not touched; external1TB writes are the staged apps, the OpenCore build folder, and a copy of MontereyMigration.app for phases E and D."; then
@@ -175,6 +179,9 @@ fi
 printf "Second confirmation: type the exact device identifier %s to authorize erasing it: " "$USB_DEVICE"
 IFS= read -r _confirm || _confirm=""
 [ "$_confirm" = "$USB_DEVICE" ] || mm_fail "Device confirmation did not match $USB_DEVICE. Nothing was changed."
+
+# --- Ensure staging work dir (route probed in dry run) ---
+mm_ensure_work_dir
 
 # --- Re-verify artifacts before any write ---
 mm_verify_pin "$OCLP_PKG" "$OCLP_SIZE" 256 "$OCLP_SHA256" "OpenCore-Patcher.pkg"
@@ -189,6 +196,7 @@ mm_verify_installer_signature "$INSTALLER_PKG"
 if [ -d "$INSTALLER_APP" ]; then
   echo "Pre-existing $INSTALLER_APP found; installing the pinned InstallAssistant.pkg over it (a pre-existing app never bypasses the pin)."
 fi
+mm_recheck_staging_targets
 echo "Installing pinned InstallAssistant.pkg to $INSTALL_TARGET (admin password prompt is expected) ..."
 sudo installer -pkg "$INSTALLER_PKG" -target "$INSTALL_TARGET" || mm_fail "InstallAssistant.pkg installation failed. No volume or media change was made."
 [ -d "$INSTALLER_APP" ] || mm_fail "Installer app not present at $INSTALLER_APP after package install. STOP."
@@ -219,6 +227,7 @@ echo "Gate installer-app: PASS ($INSTALLER_APP, version $INSTALLER_APP_VER = Mon
 if [ -d "$OCLP_APP" ]; then
   echo "Pre-existing $OCLP_APP found; installing the pinned OpenCore-Patcher.pkg over it (a pre-existing app never bypasses the pin)."
 fi
+mm_recheck_staging_targets
 echo "Installing pinned OpenCore-Patcher.pkg to $INSTALL_TARGET (admin password prompt is expected) ..."
 sudo installer -pkg "$OCLP_PKG" -target "$INSTALL_TARGET" || mm_fail "OpenCore-Patcher.pkg installation failed. Installer media was not created."
 [ -d "$OCLP_APP" ] || mm_fail "OpenCore-Patcher.app not present at $OCLP_APP after package install. STOP."
@@ -335,7 +344,7 @@ case "$EFI_MOUNT" in
   "$VOLUMES_DIR"/*|/Volumes/*) : ;;
   *) mm_fail "EFI partition $EFI_ID mounted at '${EFI_MOUNT:-unknown}', not under $VOLUMES_DIR. Refusing to write. Unmount it and report this exactly." ;;
 esac
-[ -d "$EFI_MOUNT" ] || mm_fail "EFI mount point $EFI_MOUNT is not a directory. Refusing to write."
+[ -d "$EFI_MOUNT" ] && [ ! -L "$EFI_MOUNT" ] || mm_fail "EFI mount point $EFI_MOUNT is not a real directory (or is a symlink). Refusing sudo writes through it."
 echo "EFI partition $EFI_ID mounted at $EFI_MOUNT; current contents:"
 ls -la "$EFI_MOUNT" || true
 # Move-aside accumulation bound: this package moves pre-existing
@@ -416,10 +425,14 @@ case "$APP_ROOT" in
   */MontereyMigration.app) : ;;
   *) mm_fail "Cannot identify the MontereyMigration.app bundle from $RES. STOP before media creation." ;;
 esac
-rm -rf "$WORK_DIR/MontereyMigration.app"
+[ ! -L "$WORK_DIR/MontereyMigration.app" ] || mm_fail "Staged MontereyMigration.app path is a symlink. Refusing to replace it. STOP before media creation."
+rm -rf "$WORK_DIR/MontereyMigration.app" || mm_fail "Removing the previous staged MontereyMigration.app copy failed. STOP before media creation."
+[ ! -e "$WORK_DIR/MontereyMigration.app" ] || mm_fail "Previous staged MontereyMigration.app copy still present after removal. STOP before media creation; no merged copy will be made."
 ditto "$APP_ROOT" "$WORK_DIR/MontereyMigration.app" || mm_fail "Copying MontereyMigration.app into $WORK_DIR failed. STOP before media creation."
-[ -f "$WORK_DIR/MontereyMigration.app/Contents/Resources/Phase-E-RootPatch.command" ] || mm_fail "Staged MontereyMigration.app copy lacks Phase-E-RootPatch.command. STOP before media creation."
-echo "Gate staged-app: PASS (MontereyMigration.app copied to $WORK_DIR for phases E and D on Monterey)"
+[ -f "$WORK_DIR/MontereyMigration.app/Contents/Resources/Phase-E-RootPatch.command" ] && [ ! -L "$WORK_DIR/MontereyMigration.app/Contents/Resources/Phase-E-RootPatch.command" ] || mm_fail "Staged MontereyMigration.app copy lacks a real Phase-E-RootPatch.command. STOP before media creation."
+_staged_ver=$(app_short_version "$WORK_DIR/MontereyMigration.app")
+[ "$_staged_ver" = "$MM_VERSION" ] || mm_fail "Staged MontereyMigration.app version is '${_staged_ver:-unreadable}', not $MM_VERSION. STOP before media creation."
+echo "Gate staged-app: PASS (MontereyMigration.app $MM_VERSION copied to $WORK_DIR and read back for phases E and D on Monterey)"
 
 # --- Re-verify fingerprint immediately before the write ---
 usb_fingerprint "$USB_DEVICE"

@@ -1,4 +1,4 @@
-# space.sh — 0.2.1 rig-layout inventory, space gate, staging plan.
+# space.sh — 0.2.2 rig-layout inventory, space gate, staging plan.
 # Sourced by lib/common.sh. Bash 3.2 / BSD clean.
 #
 # Rig reality (inventory read back 2026-12-20 02:04 EST; 0.2.0
@@ -771,30 +771,246 @@ mm_space_gate_ab() {
   echo "Gate free-space: PASS (${FREE_GB} GB free on Monterey container $TARGET_CONTAINER, floor ${MIN_FREE_GB} GB)"
 }
 
+
+# Staging work-dir resolution (0.2.2 remedy). Rig evidence
+# 2026-12-20 13:44 EST: the external1TB volume root is not
+# writable by the rig user (root-owned Time Machine destination
+# volume), so neither the 0.2.1 space marker at the root nor a
+# MontereyMigrationWork folder created at the root can be
+# written without sudo. Resolution order, every candidate
+# probed in the dry run by creating and removing a probe file
+# before ARM is offered:
+#   1. existing $EXTERNAL_MOUNT/MontereyMigrationWork, writable;
+#   2. $EXTERNAL_MOUNT/AcademyCatalinaUpgrade/MontereyMigrationWork
+#      when that Academy folder (created by CatalinaUpgrade on
+#      this rig) exists and is writable;
+#   3. $EXTERNAL_MOUNT/MontereyMigrationWork created after ARM
+#      when the volume root itself probes writable;
+#   4. $EXTERNAL_MOUNT/MontereyMigrationWork created after ARM
+#      with sudo mkdir + chown of that package folder only
+#      (never the volume root, never chmod/chown of owner data),
+#      gated on admin membership checked in the dry run.
+# No route = dry-run STOP before ARM and, in phase S, before
+# any disk surgery: shrinking the disk when staging cannot be
+# written afterward would strand the migration.
+mm_resolve_work_dir() {
+  WORK_ROUTE=""; WORK_DIR=""; RESOLVE_ERROR=""
+  _cand1="$EXTERNAL_MOUNT/MontereyMigrationWork"
+  _cand2="$EXTERNAL_MOUNT/AcademyCatalinaUpgrade/MontereyMigrationWork"
+  _academy="$EXTERNAL_MOUNT/AcademyCatalinaUpgrade"
+  [ ! -L "$EXTERNAL_MOUNT" ] || return 1
+  # Symlinked candidates are never a route: staging must be a
+  # real folder on external1TB, not a redirect elsewhere. A
+  # writable candidate whose contents fail the content check
+  # does not strand resolution; the next route is tried, and
+  # only no viable route at all is a dry-run STOP.
+  if [ -d "$_cand1" ] && [ ! -L "$_cand1" ] && mm_probe_writable_dir "$_cand1"; then
+    if mm_work_dir_content_check "$_cand1"; then
+      WORK_DIR="$_cand1"; WORK_ROUTE="existing"; return 0
+    fi
+    RESOLVE_ERROR="$CONTENT_ERROR"
+  fi
+  if [ -d "$_academy" ] && [ ! -L "$_academy" ]; then
+    if [ -d "$_cand2" ] && [ ! -L "$_cand2" ] && mm_probe_writable_dir "$_cand2"; then
+      if mm_work_dir_content_check "$_cand2"; then
+        WORK_DIR="$_cand2"; WORK_ROUTE="academy-subdir"; return 0
+      fi
+      RESOLVE_ERROR="$CONTENT_ERROR"
+    fi
+    if [ ! -e "$_cand2" ] && [ ! -L "$_cand2" ] && mm_probe_writable_dir "$_academy"; then
+      WORK_DIR="$_cand2"; WORK_ROUTE="academy-subdir"; return 0
+    fi
+  fi
+  if [ ! -e "$_cand1" ] && [ ! -L "$_cand1" ] && mm_probe_writable_dir "$EXTERNAL_MOUNT"; then
+    WORK_DIR="$_cand1"; WORK_ROUTE="root-writable"; return 0
+  fi
+  if mm_is_admin && [ ! -L "$_cand1" ] && { [ ! -e "$_cand1" ] || mm_dir_empty "$_cand1"; }; then
+    # Sudo-create never chowns recursively: a pre-existing
+    # non-empty or unreadable MontereyMigrationWork is not a
+    # route (its contents may be owner data); resolution falls
+    # through to no-route STOP rather than taking ownership.
+    WORK_DIR="$_cand1"; WORK_ROUTE="sudo-create"; return 0
+  fi
+  return 1
+}
+mm_work_route_line() {
+  case "$WORK_ROUTE" in
+    existing) echo "Gate work-dir-writable: PASS (probe file created and removed in existing staging work dir $WORK_DIR)" ;;
+    academy-subdir) echo "Gate work-dir-writable: PASS (external1TB volume root is not user-writable; staging work dir $WORK_DIR is inside the existing AcademyCatalinaUpgrade folder and probed writable in this dry run)" ;;
+    root-writable) echo "Gate work-dir-writable: PASS (probe file created and removed at the external1TB volume root; staging work dir $WORK_DIR will be created after ARM)" ;;
+    sudo-create) echo "Gate work-dir-writable: PASS-WITH-SUDO (external1TB volume root and existing Academy folders are not user-writable; after ARM, sudo will create and chown only the package folder $WORK_DIR — never the volume root — and the admin password will be prompted; admin membership verified in this dry run)" ;;
+  esac
+}
+# Create the resolved work dir after ARM and re-probe it. The
+# only sudo write to external1TB data space in any phase is
+# this package folder creation/ownership on the sudo-create
+# route, disclosed in the dry run before ARM.
+mm_ensure_work_dir() {
+  # Revalidate at write time, before any mkdir/chown: mount,
+  # parent, leaf, emptiness, and contents must still be what
+  # the dry run gated. Any drift stops before a sudo write.
+  [ ! -L "$EXTERNAL_MOUNT" ] || mm_fail "Staging mount $EXTERNAL_MOUNT became a symlink after the dry run. Refusing to write through it. Nothing else was changed."
+  case "$WORK_DIR" in
+    "$EXTERNAL_MOUNT/AcademyCatalinaUpgrade/"*)
+      [ -d "$EXTERNAL_MOUNT/AcademyCatalinaUpgrade" ] && [ ! -L "$EXTERNAL_MOUNT/AcademyCatalinaUpgrade" ] || mm_fail "Academy staging parent became a symlink or vanished after the dry run. Refusing to write through it. Nothing else was changed." ;;
+  esac
+  [ ! -L "$WORK_DIR" ] || mm_fail "Staging work dir $WORK_DIR became a symlink after the dry run. Refusing to write through it. Nothing else was changed."
+  if [ "$WORK_ROUTE" = "sudo-create" ]; then
+    if [ -e "$WORK_DIR" ] && ! mm_dir_empty "$WORK_DIR"; then
+      mm_fail "Staging work dir $WORK_DIR is no longer absent-or-empty at write time; refusing sudo chown of a folder whose contents were not gated. Nothing else was changed."
+    fi
+  else
+    mm_work_dir_content_gate
+  fi
+  case "$WORK_ROUTE" in
+    sudo-create)
+      if [ -d "$WORK_DIR" ]; then
+        sudo chown "$(id -un)" "$WORK_DIR" || mm_fail "Cannot take ownership of staging work dir $WORK_DIR with sudo. The folder ownership may have changed; nothing else was changed."
+      else
+        sudo mkdir "$WORK_DIR" || mm_fail "Cannot create staging work dir $WORK_DIR with sudo. Nothing else was changed."
+        sudo chown "$(id -un)" "$WORK_DIR" || mm_fail "Cannot chown staging work dir $WORK_DIR to $(id -un). An empty root-owned folder was left there; nothing else was changed."
+      fi ;;
+    *)
+      mkdir -p "$WORK_DIR" || mm_fail "Cannot create staging work dir $WORK_DIR. Nothing else was changed." ;;
+  esac
+  [ ! -L "$WORK_DIR" ] || mm_fail "Staging work dir $WORK_DIR became a symlink during creation. Refusing to write through it. Nothing else was changed."
+  mm_work_dir_content_gate
+  rm -f "$WORK_DIR"/.AcademyMontereyProbe.[0-9]* 2>/dev/null
+  mm_probe_writable_dir "$WORK_DIR" || mm_fail "Staging work dir $WORK_DIR is still not writable after creation (probe file failed; folder mode may deny owner write). Refusing to write downloads there. Nothing else was changed."
+  echo "Gate work-dir-ready: PASS ($WORK_DIR created/verified, contents revalidated, probed writable)"
+}
+
+
+# Work-dir content check, shared by resolution fallback, phase S
+# (pre-surgery staging pre-clear), phases A/B staging plan, and
+# ensure-time revalidation. Enumeration is by ls -A so dangling
+# symlinks and ..-prefixed entries are seen. Sets CONTENT_ERROR
+# and returns 1 on any defect; the gate wrapper STOPs with it.
+mm_work_dir_content_check() { # $1 = dir to check
+  CONTENT_ERROR=""
+  _wd="$1"
+  if [ -L "$_wd" ]; then CONTENT_ERROR="Staging work dir $_wd is a symlink. Refusing to follow symlinks in staging."; return 1; fi
+  if [ -e "$_wd" ] && [ ! -d "$_wd" ]; then CONTENT_ERROR="Staging work dir path $_wd exists and is not a folder."; return 1; fi
+  [ -d "$_wd" ] || return 0
+  if ! mm_dir_readable "$_wd"; then CONTENT_ERROR="Staging work dir $_wd exists but cannot be listed; its contents cannot be verified as MontereyMigration artifacts only."; return 1; fi
+  _names=$(ls -A "$_wd" 2>/dev/null) || { CONTENT_ERROR="Staging work dir $_wd cannot be listed."; return 1; }
+  _oldifs=$IFS; IFS='
+'
+  for _name in $_names; do
+    IFS=$_oldifs
+    _entry="$_wd/$_name"
+    if [ -L "$_entry" ]; then CONTENT_ERROR="Staging work dir $_wd contains symlink '$_name'. Refusing to follow symlinks in staging; move it aside or stop."; return 1; fi
+    case "$_name" in
+      OpenCore-Patcher.pkg|InstallAssistant.pkg|OpenCore-Patcher.pkg.part|InstallAssistant.pkg.part)
+        [ -f "$_entry" ] || { CONTENT_ERROR="Staging entry '$_name' in $_wd is not a regular file."; return 1; } ;;
+      .AcademyMontereyProbe.*)
+        case "${_name#.AcademyMontereyProbe.}" in
+          ''|*[!0-9]*) CONTENT_ERROR="Staging work dir $_wd contains '$_name', which is not a MontereyMigration artifact."; return 1 ;;
+          *) [ -f "$_entry" ] || { CONTENT_ERROR="Probe leftover '$_name' in $_wd is not a regular file."; return 1; } ;;
+        esac ;;
+      Build-Folder)
+        [ -d "$_entry" ] || { CONTENT_ERROR="Staging Build-Folder in $_wd is not a folder."; return 1; }
+        mm_dir_readable "$_entry" || { CONTENT_ERROR="Staging Build-Folder in $_wd cannot be listed; its contents cannot be verified."; return 1; }
+        _subnames=$(ls -A "$_entry" 2>/dev/null) || { CONTENT_ERROR="Staging Build-Folder in $_wd cannot be listed."; return 1; }
+        IFS='
+'
+        for _subname in $_subnames; do
+          IFS=$_oldifs
+          if [ -L "$_entry/$_subname" ] || [ "$_subname" != "OpenCore-Build" ] || [ ! -d "$_entry/$_subname" ]; then
+            CONTENT_ERROR="Staging Build-Folder contains '$_subname', which is not the OpenCore build output folder. Refusing to write into a folder that may hold owner data; move it aside or stop."; return 1
+          fi
+          mm_dir_readable "$_entry/$_subname" || { CONTENT_ERROR="Staging OpenCore-Build folder cannot be listed; its contents cannot be verified."; return 1; }
+          _ocnames=$(ls -A "$_entry/$_subname" 2>/dev/null) || { CONTENT_ERROR="Staging OpenCore-Build folder cannot be listed."; return 1; }
+          IFS='
+'
+          for _ocname in $_ocnames; do
+            IFS=$_oldifs
+            if [ -L "$_entry/$_subname/$_ocname" ]; then CONTENT_ERROR="Staging OpenCore-Build contains symlink '$_ocname'."; return 1; fi
+            case "$_ocname" in
+              EFI|System|boot.efi) : ;;
+              *) CONTENT_ERROR="Staging OpenCore-Build contains '$_ocname', which is not OpenCore build output (EFI, System, boot.efi). Refusing to build over possible owner data; move it aside or stop."; return 1 ;;
+            esac
+            IFS='
+'
+          done
+          IFS=$_oldifs
+          IFS='
+'
+        done
+        IFS=$_oldifs ;;
+      MontereyMigration.app)
+        _app_ok=1
+        for _rel in Contents Contents/Resources Contents/Resources/lib \
+            Contents/Resources/Phase-S-Space.command \
+            Contents/Resources/Phase-A-Fetch-Verify.command \
+            Contents/Resources/Phase-B-Installer-Media.command \
+            Contents/Resources/Phase-E-RootPatch.command \
+            Contents/Resources/Phase-D-Verify.command \
+            Contents/Resources/lib/common.sh \
+            Contents/Resources/lib/space.sh \
+            Contents/Info.plist; do
+          if [ -L "$_entry/$_rel" ] || [ ! -e "$_entry/$_rel" ]; then _app_ok=0; fi
+        done
+        [ "$_app_ok" = 1 ] || { CONTENT_ERROR="Staging work dir contains a MontereyMigration.app whose scripts are missing or symlinked; it is not this package's staged copy. Refusing to replace it; move it aside or stop."; return 1; }
+        _app_ver=$(app_short_version "$_entry" 2>/dev/null)
+        [ "$_app_ver" = "$MM_VERSION" ] || { CONTENT_ERROR="Staged MontereyMigration.app version is '${_app_ver:-unreadable}', not $MM_VERSION; it is not this package's staged copy. Refusing to replace it; move it aside or stop."; return 1; } ;;
+      *) CONTENT_ERROR="Staging work dir $_wd already contains '$_name', which is not a MontereyMigration artifact. Refusing to write into a folder that may hold owner data; move it aside or stop."; return 1 ;;
+    esac
+    IFS='
+'
+  done
+  IFS=$_oldifs
+  return 0
+}
+mm_work_dir_content_gate() {
+  mm_work_dir_content_check "$WORK_DIR" || mm_fail "$CONTENT_ERROR Nothing was changed."
+}
+
+
+# Staged-app targets: installer app under Applications, OCLP
+# real app under Library/Application Support/Dortania (the
+# Applications entry is an alias the pkg creates; this package
+# never uses or gates on the alias path). No component of
+# either target may be a symlink. Checked in the dry plan and
+# rechecked at write time before sudo installer runs.
+mm_recheck_staging_targets() {
+  for _t in "$EXTERNAL_MOUNT" "$EXTERNAL_MOUNT/Applications" "$INSTALLER_APP" \
+            "$EXTERNAL_MOUNT/Library" "$EXTERNAL_MOUNT/Library/Application Support" \
+            "$EXTERNAL_MOUNT/Library/Application Support/Dortania" "$OCLP_APP" \
+            "$EXTERNAL_MOUNT/Library/PrivilegedHelperTools"; do
+    if [ -L "$_t" ]; then
+      mm_fail "Staged-app target component $_t is a symlink. Refusing sudo installer writes through a redirect. Nothing was changed."
+    fi
+  done
+}
+
 mm_staging_plan() {
   STAGING_ROUTE="external1TB"
   STAGING_MOUNT="$EXTERNAL_MOUNT"
-  WORK_DIR="$EXTERNAL_MOUNT/MontereyMigrationWork"
   INSTALLER_APP="$EXTERNAL_MOUNT/Applications/Install macOS Monterey.app"
-  OCLP_APP="$EXTERNAL_MOUNT/Applications/OpenCore-Patcher.app"
+  OCLP_APP="$EXTERNAL_MOUNT/Library/Application Support/Dortania/OpenCore-Patcher.app"
   INSTALL_TARGET="$EXTERNAL_MOUNT"
   STAGING_FREE_BYTES="$EXT_FREE_BYTES"
-  [ -d "$EXTERNAL_MOUNT" ] && [ -w "$EXTERNAL_MOUNT" ] || mm_fail "Staging volume $EXTERNAL_VOLUME_NAME is not a writable mounted volume at $EXTERNAL_MOUNT. Downloads and both staged apps go there, never on the internal Catalina container. Nothing was changed."
+  [ ! -L "$EXTERNAL_MOUNT" ] || mm_fail "Staging mount $EXTERNAL_MOUNT is a symlink. Refusing to stage through a redirect. Nothing was changed."
+  [ -d "$EXTERNAL_MOUNT" ] || mm_fail "Staging volume $EXTERNAL_VOLUME_NAME is not mounted at $EXTERNAL_MOUNT. Downloads and both staged apps go there, never on the internal Catalina container. Nothing was changed."
+  mm_resolve_work_dir || mm_fail "${RESOLVE_ERROR:+$RESOLVE_ERROR }No writable staging work-dir route on $EXTERNAL_MOUNT: the volume root is not user-writable, no writable Academy folder exists, and the current account is not an admin for the sudo-create route. Downloads cannot be staged; refusing in the dry run, before ARM. Nothing was changed."
+  mm_work_route_line
+  # Sudo write targets in this phase, gated in the dry run:
+  # phase B installs both apps with sudo installer, copies
+  # OpenCore to the EFI partition with sudo, and erases USB
+  # media; phase A needs sudo only on the sudo-create route.
+  if [ "$1" = "B" ]; then
+    mm_gate_admin "installing the staged apps, the EFI copy, and installer-media creation"
+  elif [ "$WORK_ROUTE" = "sudo-create" ]; then
+    mm_gate_admin "creating the package staging folder"
+  fi
+  mm_gate_state_writable
+  mm_recheck_staging_targets
   if [ -e "$EXTERNAL_MOUNT/Applications" ] && [ ! -d "$EXTERNAL_MOUNT/Applications" ]; then
     mm_fail "$EXTERNAL_MOUNT/Applications exists and is not a folder; the staged apps cannot be installed there. Nothing was changed."
   fi
   echo "Staging route: external1TB ($EXTERNAL_MOUNT, logical volume $EXT_LV_ID). Downloads, the Monterey installer app, and OpenCore-Patcher.app stage there; the internal Catalina container ($(mm_gb_of "$BOOT_FREE_BYTES") GB not allocated) and the Monterey volume receive no staging writes."
-  if [ -d "$WORK_DIR" ]; then
-    for _entry in "$WORK_DIR"/* "$WORK_DIR"/.[!.]*; do
-      [ -e "$_entry" ] || continue
-      case "${_entry##*/}" in
-        OpenCore-Patcher.pkg|InstallAssistant.pkg|OpenCore-Patcher.pkg.part|InstallAssistant.pkg.part|Build-Folder|MontereyMigration.app) : ;;
-        *) mm_fail "Staging work dir $WORK_DIR already contains '${_entry##*/}', which is not a MontereyMigration artifact. Refusing to write into a folder that may hold owner data; move it aside or stop. Nothing was changed." ;;
-      esac
-    done
-  elif [ -e "$WORK_DIR" ]; then
-    mm_fail "Staging work dir path $WORK_DIR exists and is not a folder. Nothing was changed."
-  fi
+  mm_work_dir_content_gate
   STAGING_REQUIRED_BYTES=$(( STAGE_INSTALLER_APP_BYTES + STAGE_OCLP_APP_BYTES + STAGE_MARGIN_BYTES ))
   STAGING_MISSING_DOWNLOAD_BYTES=0
   if [ "$1" = "A" ]; then

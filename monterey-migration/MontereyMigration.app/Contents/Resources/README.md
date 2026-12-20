@@ -1,4 +1,4 @@
-# macOS Monterey Migration — MacBookAir5,2 (0.2.1, testing)
+# macOS Monterey Migration — MacBookAir5,2 (0.2.2, testing)
 
 Detroit Automation Academy tooling for one machine: the MacBook Air
 (13-inch, Mid 2012), model MacBookAir5,2, 4 GB RAM, Intel HD
@@ -31,9 +31,21 @@ you choose to do by hand — phase D does not assign those.
 Status: **testing**. Version 0.2.0 stopped on the rig at the menu
 on 2026-12-20 because its layout model was wrong (it modeled an
 external Catalina container that does not exist); nothing was
-changed. 0.2.1 is the remedy build against the real inventory
-below and has not been rig-run yet. The verdict is the owner's
-read-back.
+changed. 0.2.1 dry-ran clean on the rig 2026-12-20 13:44 EST
+(every gate PASS) and then stopped after ARM+OVERRIDE: its
+space marker at the external1TB volume root was
+permission-denied, because that root is not user-writable, and
+the dry run had never probed writability. Nothing was changed.
+0.2.2 is the remedy: the marker lives in the state dir bound by
+UUIDs and planned-command hash, every user-writable write target in every phase is probed
+writable in that phase's dry run before ARM, and sudo write
+targets (staged apps, EFI copy, USB erase, root patch) are
+admin-gated in the dry run,
+and the staging work dir resolves through a probed fallback
+chain (existing MontereyMigrationWork, then inside the existing
+AcademyCatalinaUpgrade folder, then a root-writable create,
+then sudo mkdir+chown of the package folder only). It has not
+been rig-run yet. The verdict is the owner's read-back.
 
 ## The rig layout this package verifies (2026-12-20 inventory)
 
@@ -43,7 +55,9 @@ names and order below are what the gates verify.
 - **Internal physical disk:** EFI partition, then one APFS
   container holding Macintosh HD - Data, Preboot, Recovery, VM,
   and Macintosh HD mounted at `/`. Catalina boots here. This disk
-  is never resized, erased, or written by any phase.
+  is never resized or erased by any phase; state, logs, and
+  the space-phase marker are written under
+  ~/Library/Logs/AcademyMontereyMigration on it by design.
 - **External physical disk (1.0 TB), on-disk order:** EFI
   partition; Apple_CoreStorage physical volume `external1TB`
   (about 949.9 GB); Apple_Boot `Boot OS X` (134.2 MB);
@@ -122,13 +136,18 @@ Downloads and both staged apps live on external1TB, never on the
 internal Catalina container (about 12.7 GB not allocated) and
 never on the Monterey volume:
 
-- Work dir: `/Volumes/external1TB/MontereyMigrationWork`
+- Work dir: resolved and probed in the dry run —
+  `/Volumes/external1TB/MontereyMigrationWork`, or
+  `/Volumes/external1TB/AcademyCatalinaUpgrade/MontereyMigrationWork`
+  when the volume root is not user-writable (rig evidence
+  2026-12-20); the dry run prints the exact path and route
 - Installer app: `/Volumes/external1TB/Applications/Install macOS Monterey.app`
-- OpenCore-Patcher.app: `/Volumes/external1TB/Applications/OpenCore-Patcher.app`
-  (the pinned package installs the real app under
-  `Library/Application Support/Dortania` on that volume with an
-  Applications alias; phase B uses the alias path)
-- OpenCore build output: `MontereyMigrationWork/Build-Folder/OpenCore-Build`
+- OpenCore-Patcher.app: `/Volumes/external1TB/Library/Application Support/Dortania/OpenCore-Patcher.app`
+  (the pinned package installs the real app there and creates an
+  Applications alias; phase B uses the real Dortania path, never
+  the alias, so A/B re-runs after a first phase B are not stranded)
+- OpenCore build output: `Build-Folder/OpenCore-Build` inside
+  the resolved staging work dir
 - A copy of MontereyMigration.app in the work dir, so phases E
   and D run from external1TB after Monterey first boots.
 
@@ -325,9 +344,12 @@ typed OVERRIDE, logged in the state file.
 
 State and per-phase logs live in
 `~/Library/Logs/AcademyMontereyMigration` on the booted system.
-Phase S also leaves a marker file on external1TB while its
-surgery is unproven; a leftover marker means partial state —
-report it, do not delete it and re-run.
+Phase S also leaves a marker file in that state dir
+(`space-phase.marker`, bound to the surgery disk by LV/PV/volume
+UUIDs and the planned-command hash) while its surgery is
+unproven; a leftover marker means partial state — report it,
+do not delete it and re-run. A legacy marker at the external1TB
+volume root from 0.2.1, if one ever exists, still guards.
 
 ## Test hooks — never on the rig
 

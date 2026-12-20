@@ -20,7 +20,9 @@
 # phase by command line instead of using the GUI.
 # Run booted into Monterey
 # through OpenCore, from the staged copy on external1TB:
-#   /Volumes/external1TB/MontereyMigrationWork/MontereyMigration.app
+#   the staged MontereyMigration.app under the staging work dir
+#   on external1TB (MontereyMigrationWork, or inside
+#   AcademyCatalinaUpgrade when the volume root was unwritable)
 # Dry run first; typed ARM; admin password for sudo is the only
 # other input. Re-run after every Monterey update: updates wipe
 # root patches, and this phase is the reapply route.
@@ -42,9 +44,23 @@ esac
 echo "Gate AC: PASS"
 
 EXTERNAL_MOUNT_E="${MONTEREY_EXTERNAL_MOUNT:-/Volumes/external1TB}"
-WORK_DIR_E="$EXTERNAL_MOUNT_E/MontereyMigrationWork"
-OCLP_PKG="$WORK_DIR_E/OpenCore-Patcher.pkg"
+[ ! -L "$EXTERNAL_MOUNT_E" ] || mm_fail "external1TB mount $EXTERNAL_MOUNT_E is a symlink. Refusing to read the pinned package through a redirect. Nothing was changed."
 [ -d "$EXTERNAL_MOUNT_E" ] || mm_fail "external1TB is not mounted at $EXTERNAL_MOUNT_E. The pinned OpenCore-Patcher.pkg is staged there; connect the external disk and re-run. Nothing was changed."
+# Staging work dir: same candidate order phases A/B resolve
+# (volume root may be unwritable; Academy subdir route). The
+# pinned pkg's exact size identifies the real staging dir.
+WORK_DIR_E=""
+for _cand in "$EXTERNAL_MOUNT_E/MontereyMigrationWork" "$EXTERNAL_MOUNT_E/AcademyCatalinaUpgrade/MontereyMigrationWork"; do
+  [ ! -L "$_cand" ] && [ ! -L "${_cand%/MontereyMigrationWork}" ] && [ ! -L "$_cand/OpenCore-Patcher.pkg" ] || continue
+  if [ -f "$_cand/OpenCore-Patcher.pkg" ] && [ "$(file_size "$_cand/OpenCore-Patcher.pkg")" = "$OCLP_SIZE" ]; then
+    WORK_DIR_E="$_cand"; break
+  fi
+done
+[ -n "$WORK_DIR_E" ] || mm_fail "Pinned OpenCore-Patcher.pkg ($OCLP_SIZE bytes) not found in either staging work dir under $EXTERNAL_MOUNT_E (MontereyMigrationWork or AcademyCatalinaUpgrade/MontereyMigrationWork). Run phases S, A, B on Catalina first. Nothing was changed."
+echo "Staging work dir: $WORK_DIR_E"
+OCLP_PKG="$WORK_DIR_E/OpenCore-Patcher.pkg"
+mm_gate_state_writable
+mm_gate_admin "installing OpenCore-Patcher.pkg to the Monterey system volume and root patching"
 mm_verify_pin "$OCLP_PKG" "$OCLP_SIZE" 256 "$OCLP_SHA256" "OpenCore-Patcher.pkg"
 mm_verify_oclp_signature "$OCLP_PKG"
 

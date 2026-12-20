@@ -7,6 +7,9 @@ set -u
 RES="$(cd "$(dirname "$0")" && pwd)"
 . "$RES/lib/common.sh"
 mm_init D
+# Only writes in this phase: phase log + state line. Probe in
+# the open, before any verdict is recorded.
+mm_gate_state_writable
 
 PASS=0; FAIL=0; WARN=0; MANUAL=0
 line() { # $1 verdict, $2 label, $3 detail

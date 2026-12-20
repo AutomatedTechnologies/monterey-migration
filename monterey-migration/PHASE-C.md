@@ -4,8 +4,10 @@ Preconditions: phase S resolved (Monterey container provisioned
 on the external disk), phase A verified, phase B resolved
 (OpenCore installed to the external disk EFI partition by command
 line, USB installer media ready, Monterey volume ready,
-MontereyMigration.app staged in
-`/Volumes/external1TB/MontereyMigrationWork`). Catalina boots
+MontereyMigration.app staged in the staging work dir phase B
+printed — `/Volumes/external1TB/MontereyMigrationWork`, or
+`/Volumes/external1TB/AcademyCatalinaUpgrade/MontereyMigrationWork`
+when the volume root was not user-writable). Catalina boots
 from the internal disk and stays untouched throughout.
 
 There is no OCLP GUI step and no Disk Utility step in phase C.
@@ -67,6 +69,10 @@ Do not improvise past a stop condition; report the exact screen.
 9. Run phase E from the staged app by command line. In Terminal:
 
    `bash /Volumes/external1TB/MontereyMigrationWork/MontereyMigration.app/Contents/Resources/MontereyMigration.command`
+
+   If phase B printed the AcademyCatalinaUpgrade staging route,
+   the path is instead
+   `bash /Volumes/external1TB/AcademyCatalinaUpgrade/MontereyMigrationWork/MontereyMigration.app/Contents/Resources/MontereyMigration.command`
 
    then choose E at the menu, read the dry run, type ARM, and
    enter the admin password where sudo asks. Phase E installs
