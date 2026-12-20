@@ -1,6 +1,7 @@
 # PIN — runtime-fetched artifacts (never redistributed)
 
-Package version 0.2.2 (2026-12-20, marker/writability remedy). Pins below
+Package version 0.2.3 (2026-12-20, identity re-deploy; pins and
+phase behaviour unchanged from 0.2.2, the marker/writability remedy). Pins below
 are unchanged from 0.1.0/0.2.0; phases S, C, and D fetch nothing.
 Pinned 2026-12-19 from researcher-verified primary sources. The
 phase scripts enforce every pin at runtime on the rig. A mismatch

@@ -12,8 +12,25 @@ BASE = Path(__file__).resolve().parent.parent
 PKG = BASE / "monterey-migration"
 APP = PKG / "MontereyMigration.app"
 RES = APP / "Contents" / "Resources"
-ZIP = BASE / "MontereyMigration-0.2.2.zip"
+ZIP = BASE / "MontereyMigration-0.2.3.zip"
 FIXED_DATE = (2026, 12, 20, 2, 11, 0)
+
+import subprocess, tempfile
+LAUNCHER = PKG / "launcher"
+with tempfile.TemporaryDirectory() as td:
+    obj = Path(td) / "MontereyMigration.o"
+    exe = Path(td) / "MontereyMigration"
+    subprocess.run(["clang", "-target", "x86_64-apple-darwin19", "-O2",
+                    "-fno-stack-protector", "-fno-builtin", "-c",
+                    str(LAUNCHER / "MontereyMigration.c"), "-o", str(obj)],
+                   check=True)
+    subprocess.run(["ld.lld", "-flavor", "darwin", "-arch", "x86_64",
+                    "-platform_version", "macos", "10.15.0", "10.15.0",
+                    "-adhoc_codesign", "-no_uuid", "-o", str(exe),
+                    str(obj), str(LAUNCHER / "libSystem.tbd")], check=True)
+    dest = APP / "Contents" / "MacOS" / "MontereyMigration"
+    dest.write_bytes(exe.read_bytes())
+    dest.chmod(0o755)
 
 for doc in ("README.md", "PIN.md", "PHASE-C.md"):
     shutil.copyfile(PKG / doc, RES / doc)

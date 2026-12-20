@@ -1,4 +1,4 @@
-# space.sh — 0.2.2 rig-layout inventory, space gate, staging plan.
+# space.sh — 0.2.3 rig-layout inventory, space gate, staging plan.
 # Sourced by lib/common.sh. Bash 3.2 / BSD clean.
 #
 # Rig reality (inventory read back 2026-12-20 02:04 EST; 0.2.0

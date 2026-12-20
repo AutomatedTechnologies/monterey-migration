@@ -1,5 +1,5 @@
 #!/bin/bash
-# Gate tests for MontereyMigration 0.2.2 phases S/A/B/E/D + menu.
+# Gate tests for MontereyMigration 0.2.3 phases S/A/B/E/D + menu.
 # Stubbed macOS commands; fixture is the real rig inventory read
 # back 2026-12-20 02:04 EST (Catalina internal; external
 # CoreStorage stacks external1TB + Ubuntu with booters; no APFS
@@ -597,7 +597,7 @@ OUT=$(run_phase Phase-S-Space.command "ARM
 check "S Monterey in internal container STOPs" "$([ $RC != 0 ] && contains 'internal Catalina container'; echo $?)"
 
 setup_case; F_STATE=pre fixture "$TMP/stubstate"
-echo "state=SPACE_PHASE_COMPLETED version=0.2.2" > "$TMP/state/state.txt"
+echo "state=SPACE_PHASE_COMPLETED version=0.2.3" > "$TMP/state/state.txt"
 OUT=$(run_phase Phase-S-Space.command "ARM
 "); RC=$?
 check "S completed-state guard STOPs second shrink" "$([ $RC != 0 ] && contains 'Refusing a second shrink'; echo $?)"
@@ -1046,8 +1046,8 @@ check "phase B build passes both disable flags" "$([ "$OUT" -ge 2 ]; echo $?)"
 OUT=$(grep -rn -i 'right-click' "$BASE/monterey-migration" || true)
 check "no right-click GUI step in shipped tree" "$([ -z "$OUT" ]; echo $?)"
 
-if [ -f "$BASE/MontereyMigration-0.2.2.zip" ]; then
-  OUT=$(python3 - "$BASE/MontereyMigration-0.2.2.zip" <<'PYEOF'
+if [ -f "$BASE/MontereyMigration-0.2.3.zip" ]; then
+  OUT=$(python3 - "$BASE/MontereyMigration-0.2.3.zip" <<'PYEOF'
 import sys, zipfile
 names = zipfile.ZipFile(sys.argv[1]).namelist()
 need = ["Phase-S-Space.command","Phase-A-Fetch-Verify.command","Phase-B-Installer-Media.command",
@@ -1084,5 +1084,79 @@ mkdir -p "$TMP/external1TB/MontereyMigrationWork" "$TMP/external1TB/AcademyCatal
 echo owner > "$TMP/external1TB/MontereyMigrationWork/owner.txt"
 OUT=$(run_phase Phase-A-Fetch-Verify.command ""); RC=$?
 check "content-invalid cand1 falls back to Academy route" "$([ $RC = 0 ] && contains 'AcademyCatalinaUpgrade/MontereyMigrationWork'; echo $?)"
+
+# ---------- Identity + mapping (0.2.3, AGENTS.md identity gate) ----------
+# Assertions run against the assembled zip bytes, not the source tree.
+if [ -f "$BASE/MontereyMigration-0.2.3.zip" ]; then
+  OUT=$(python3 - "$BASE/MontereyMigration-0.2.3.zip" <<'PYEOF'
+import plistlib, struct, sys, zipfile
+z = zipfile.ZipFile(sys.argv[1])
+names = z.namelist()
+info = {i.filename: i for i in z.infolist()}
+def ok(label, cond):
+    print(("OK " if cond else "BAD ") + label)
+roots = sorted({n.split("/")[0] for n in names})
+ok("single bundle root MontereyMigration.app", roots == ["MontereyMigration.app"])
+pl = plistlib.loads(z.read("MontereyMigration.app/Contents/Info.plist"))
+ok("CFBundleVersion 0.2.3", pl.get("CFBundleVersion") == "0.2.3")
+ok("CFBundleShortVersionString 0.2.3", pl.get("CFBundleShortVersionString") == "0.2.3")
+ok("both version strings equal catalogue 0.2.3",
+   pl.get("CFBundleVersion") == pl.get("CFBundleShortVersionString") == "0.2.3")
+ok("Name=Display=macOS Monterey Migration",
+   pl.get("CFBundleName") == pl.get("CFBundleDisplayName") == "macOS Monterey Migration")
+ok("bundleId mapping", pl.get("CFBundleIdentifier") ==
+   "com.detroitautomationacademy.monterey-migration")
+ok("executable name mapping", pl.get("CFBundleExecutable") == "MontereyMigration")
+ok("GetInfo product identity 0.2.3",
+   "macOS Monterey Migration 0.2.3" in pl.get("CFBundleGetInfoString", ""))
+ok("floor 10.15.0", pl.get("LSMinimumSystemVersion") == "10.15.0")
+ok("no runtime version in identity keys",
+   not any("17.0" in str(v) or "Terminal" in str(v) or "bash" in str(v)
+           for v in pl.values() if isinstance(v, str)))
+exe_name = "MontereyMigration.app/Contents/MacOS/MontereyMigration"
+exe = z.read(exe_name)
+ok("launcher not a script", not exe.startswith(b"#!"))
+magic, cputype = struct.unpack("<II", exe[:8])
+ok("launcher Mach-O 64 x86_64", magic == 0xFEEDFACF and cputype == 0x01000007)
+ncmds = struct.unpack("<I", exe[16:20])[0]
+off, minos, loads, signed = 32, None, [], False
+for _ in range(ncmds):
+    cmd, size = struct.unpack("<II", exe[off:off+8])
+    if cmd == 0x32:  # LC_BUILD_VERSION
+        platform, minos_v = struct.unpack("<II", exe[off+8:off+16])
+        minos = (platform, minos_v >> 16, (minos_v >> 8) & 0xFF, minos_v & 0xFF)
+    if cmd == 0x0C:  # LC_LOAD_DYLIB
+        loads.append(exe[off+24:off+size].split(b"\0")[0].decode())
+    if cmd == 0x1D:  # LC_CODE_SIGNATURE
+        signed = True
+    off += size
+ok("launcher minos macOS <=10.15", minos is not None and minos[0] == 1
+   and minos[1:] <= (10, 15, 0))
+ok("launcher loads only libSystem", loads == ["/usr/lib/libSystem.B.dylib"])
+ok("launcher ad-hoc signed", signed)
+ok("launcher opens Terminal with menu command",
+   b"/usr/bin/open" in exe and b"Terminal" in exe
+   and b"/Contents/Resources/MontereyMigration.command" in exe)
+ok("launcher carries no bash identity", b"/bin/bash" not in exe and b"#!/bin" not in exe)
+ok("launcher version ident 0.2.3", b"MontereyMigration 0.2.3" in exe)
+mode = info[exe_name].external_attr >> 16
+ok("launcher exec bits in zip", mode & 0o111 == 0o111)
+menu = z.read("MontereyMigration.app/Contents/Resources/MontereyMigration.command").decode()
+ok("menu banner 0.2.3", "MontereyMigration 0.2.3" in menu)
+common = z.read("MontereyMigration.app/Contents/Resources/lib/common.sh").decode()
+ok("MM_VERSION 0.2.3 in artifact", 'MM_VERSION="0.2.3"' in common)
+readme = z.read("MontereyMigration.app/Contents/Resources/README.md").decode()
+ok("README 0.2.3 in artifact", "(0.2.3, testing)" in readme)
+ok("dest mapping /Applications/MontereyMigration.app",
+   roots == ["MontereyMigration.app"])
+PYEOF
+)
+  echo "$OUT"
+  check "identity+mapping assertions on assembled bytes" \
+    "$([ "$(printf '%s' "$OUT" | grep -c '^BAD')" = 0 ] && [ "$(printf '%s' "$OUT" | grep -c '^OK')" = 23 ]; echo $?)"
+else
+  echo "SKIP: identity assertions, zip not built yet"
+fi
+
 echo "=== $PASS PASS, $FAIL FAIL ==="
 [ "$FAIL" = 0 ]

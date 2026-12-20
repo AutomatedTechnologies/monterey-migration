@@ -1,4 +1,4 @@
-# common.sh — shared gates for MontereyMigration phases S/A/B/E/D (0.2.2).
+# common.sh — shared gates for MontereyMigration phases S/A/B/E/D (0.2.3).
 # Bash 3.2 compatible (stock macOS). Sourced, never executed directly.
 # Test hooks (off-machine gate tests only): MONTEREY_TEST_MODEL,
 # MONTEREY_TEST_OS_VERSION, MONTEREY_TEST_OS_BUILD,
@@ -43,7 +43,7 @@ if [ "$MM_TEST_MODE" != 1 ]; then
     MONTEREY_TEST_UNREADABLE
 fi
 
-MM_VERSION="0.2.2"
+MM_VERSION="0.2.3"
 EXPECTED_MODEL="MacBookAir5,2"
 TARGET_OS="12.7.6"
 TARGET_BUILD="21H1320"

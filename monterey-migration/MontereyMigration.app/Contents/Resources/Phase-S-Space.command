@@ -1,5 +1,5 @@
 #!/bin/bash
-# Phase-S-Space.command — space phase (0.2.2). Dry run first.
+# Phase-S-Space.command — space phase (0.2.3). Dry run first.
 #
 # Rig fact behind this phase (inventory 2026-12-20 02:04 EST):
 # Catalina 10.15.8 boots from the internal disk, whose APFS

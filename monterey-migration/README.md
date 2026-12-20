@@ -1,4 +1,4 @@
-# macOS Monterey Migration — MacBookAir5,2 (0.2.2, testing)
+# macOS Monterey Migration — MacBookAir5,2 (0.2.3, testing)
 
 Detroit Automation Academy tooling for one machine: the MacBook Air
 (13-inch, Mid 2012), model MacBookAir5,2, 4 GB RAM, Intel HD
@@ -44,8 +44,16 @@ admin-gated in the dry run,
 and the staging work dir resolves through a probed fallback
 chain (existing MontereyMigrationWork, then inside the existing
 AcademyCatalinaUpgrade folder, then a root-writable create,
-then sudo mkdir+chown of the package folder only). It has not
-been rig-run yet. The verdict is the owner's read-back.
+then sudo mkdir+chown of the package folder only). 0.2.3 is
+the identity re-deploy (AGENTS.md app-publishing identity gate,
+2026-12-20 audit): CFBundleVersion and CFBundleShortVersionString
+both read 0.2.3 (0.2.2 shipped CFBundleVersion 3, which read as
+newer than the catalogue and suppressed update detection), and
+the bundle executable is a native Mach-O launcher stub (x86_64,
+minimum macOS 10.15, ad-hoc signed) that opens Terminal with
+the same phase menu; no phase gate, pin, marker, probe, or
+staging behaviour changed. It has not been rig-run yet. The
+verdict is the owner's read-back.
 
 ## The rig layout this package verifies (2026-12-20 inventory)
 
