@@ -4,11 +4,12 @@
 # OpenCore-Patcher.pkg (OCLP 2.5.1, GitHub release) and
 # InstallAssistant.pkg (macOS Monterey 12.7.6, Apple CDN) into the
 # staging work dir and verify size, hash, and package signature for
-# both. Staging location is route-decided and gated before ARM
-# (mm_staging_plan): on the space route the work dir is on
-# external1TB, never the Catalina container with its 12 GB free; on
-# the legacy route it is the home work dir on the Catalina container
-# at or above the 60 GB floor.
+# both. Phase A runs only after phase S provisioned the Monterey
+# container; before that it STOPs plainly directing the owner to
+# phase S first. Staging is gated before ARM (mm_staging_plan) and
+# always on external1TB, never the internal Catalina container
+# with its about 12.7 GB not allocated and never the Monterey
+# volume.
 # Neither artifact is redistributed in this package; both are fetched
 # at runtime, pinned, and verified. A pin mismatch is a STOP.
 set -u
@@ -48,6 +49,6 @@ mm_verify_oclp_signature "$OCLP_PKG"
 fetch_pinned "$INSTALLER_URL" "$INSTALLER_PKG" "$INSTALLER_SIZE" 1 "$INSTALLER_SHA1" "InstallAssistant.pkg"
 mm_verify_installer_signature "$INSTALLER_PKG"
 
-mm_state "PHASE_A_VERIFIED oclp=$OCLP_PKG installer=$INSTALLER_PKG container=$CONTAINER target_container=$TARGET_CONTAINER space_route=$SPACE_ROUTE staging_route=$STAGING_ROUTE work_dir=\"$WORK_DIR\" installer_app=\"$INSTALLER_APP\" oclp_app=\"$OCLP_APP\" install_target=\"$INSTALL_TARGET\" boot_whole=$BOOT_WHOLE"
+mm_state "PHASE_A_VERIFIED oclp=$OCLP_PKG installer=$INSTALLER_PKG boot_container=$BOOT_CONTAINER target_container=$TARGET_CONTAINER space_route=$SPACE_ROUTE staging_route=$STAGING_ROUTE work_dir=\"$WORK_DIR\" installer_app=\"$INSTALLER_APP\" oclp_app=\"$OCLP_APP\" install_target=\"$INSTALL_TARGET\" boot_whole=$BOOT_WHOLE external_whole=$EXT_WHOLE"
 echo "Phase A resolved: both artifacts fetched and verified."
 echo "Next: Phase-B-Installer-Media.command (dry run first). Phase C is your hands; read PHASE-C.md before phase B arms anything."

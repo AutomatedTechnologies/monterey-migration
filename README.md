@@ -1,101 +1,111 @@
-# macOS Monterey Migration — MacBookAir5,2 (0.2.0, testing)
+# macOS Monterey Migration — MacBookAir5,2 (0.2.1, testing)
 
 Detroit Automation Academy tooling for one machine: the MacBook Air
-(13-inch, Mid 2012), model MacBookAir5,2, 4 GB RAM, Intel HD Graphics
-4000, currently running macOS Catalina 10.15.7 on an external APFS
-volume. Catalina is the newest macOS Apple supports on this model.
-This package installs macOS Monterey 12.7.6 (build 21H1320) to an
-APFS volume named Monterey on the external disk, booted through
-OpenCore Legacy Patcher (OCLP) 2.5.1. Version 0.2.0 adds phase S,
-the space phase: on the rig, phase A of 0.1.0 stopped correctly
-with 12 GB free against the 60 GB floor on the 100 GB Catalina
-container, so space must be made before phases A and B can run. The
-internal High Sierra disk and the Ubuntu partition are never
-touched. The Catalina container partition is never resized or
-erased; on the space route phases A and B stage downloads and both
-apps on external1TB, not on the Catalina container, which receives
-only small logs and state. Status: testing. Phase A of 0.1.0 was
-rig-run and stopped correctly on space as recorded above; 0.2.0
-and phase S have not been rig-run yet. The verdict is the owner's
+(13-inch, Mid 2012), model MacBookAir5,2, 4 GB RAM, Intel HD
+Graphics 4000. Catalina 10.15.8 boots from the **internal** disk
+(60.7 GB physical; APFS container ceiling 60,456,656,896 bytes,
+12,734,033,920 bytes not allocated at the 2026-12-20 inventory).
+Catalina is the newest macOS Apple supports on this model. This
+package installs macOS Monterey 12.7.6 (build 21H1320) to a new
+APFS volume named Monterey on the external 1 TB disk, booted
+through OpenCore Legacy Patcher (OCLP) 2.5.1.
+
+**Command line only.** Every step except boot selection is a
+scripted phase with gates, a dry run, a typed ARM, and read-back.
+There is no OCLP GUI step anywhere: OpenCore is built with the
+OCLP command line (`--build --model MacBookAir5,2 --disable_sip
+--disable_smb`; both disable flags are required in OCLP 2.5.1,
+whose build handler otherwise overrides SIP and SecureBootModel
+back on) and installed to the external EFI partition by
+phase B; root patches are applied with the OCLP command line by
+phase E. Your hands: typed ARM/OVERRIDE confirmations, the admin
+password where sudo asks, and phase C boot-selection screens
+(Option key, EFI Boot, Install macOS Monterey, Monterey target).
+Named exceptions to command-line-only, exhaustive: phase C
+installer/Setup Assistant screens (boot selection), the
+optional double-click app launch that opens Terminal (the
+command-line route below bypasses it), and phase D's physical
+sleep/wake lid check plus any audio/JavaDistro launch check
+you choose to do by hand — phase D does not assign those.
+
+Status: **testing**. Version 0.2.0 stopped on the rig at the menu
+on 2026-12-20 because its layout model was wrong (it modeled an
+external Catalina container that does not exist); nothing was
+changed. 0.2.1 is the remedy build against the real inventory
+below and has not been rig-run yet. The verdict is the owner's
 read-back.
 
-## Space phase and the second-container deviation
+## The rig layout this package verifies (2026-12-20 inventory)
 
-Deviation from the 0.1.0 same-container design, stated plainly:
-the Catalina container sits immediately after external1TB in the
-external partition table (external1TB, then the Catalina
-container, then the Ubuntu partition), so space freed by
-shrinking external1TB precedes the Catalina container, and an
-APFS container grows only forward, toward Ubuntu. The Catalina
-container cannot grow into that freed space. Phase S therefore
-shrinks external1TB by a further 100 GB and creates a new APFS
-container holding the Monterey volume in the freed space, between
-external1TB and the Catalina container. Same +100 GB, same
-rollback: boot Catalina and delete the Monterey volume/container.
-Phase S writes no partition except external1TB's shrink; the
-Catalina container partition, the Ubuntu partition, and the
-internal disk are not written, and external1TB data is untouched
-beyond the phase's marker file. If the Catalina container
-already shows 60 GB free, phase S reports itself unnecessary and
-writes nothing, and phase B adds the Monterey volume there as in
-0.1.0. If the Monterey container is already provisioned in the
-recorded adjacent position, phase S reports that, reconciles any
-stale marker or partial state from a previous read-back stop, and
-shrinks nothing; it never shrinks twice.
+Identifiers are discovered at runtime and never hardcoded; the
+names and order below are what the gates verify.
 
-Staging follows the route. On the space route the Catalina
-container still has only its recorded 12 GB free, so phases A and
-B stage everything on external1TB: downloads in
-/Volumes/external1TB/MontereyMigrationWork, the Monterey installer
-app and OpenCore-Patcher.app under /Volumes/external1TB/Applications
-(installer -target /Volumes/external1TB). The Monterey volume
-itself is never a staging area; it must reach phase C empty or
-near-empty. A staging free-space gate runs in the dry run of
-phases A and B on the actual staging volume: downloads still
-missing (13,147,310,146 bytes for both) plus the installer app
-budget (13,000,000,000 bytes) plus OpenCore-Patcher.app
-(1,500,000,000 bytes) plus a 5,000,000,000-byte margin, which is
-32,647,310,146 bytes required in phase A with nothing downloaded
-yet and 19,500,000,000 bytes in phase B. Insufficient staging
-space stops with figures before ARM; staging never falls back to
-the Catalina container on the space route. Phase S already
-guarantees at least 50 GB free remains on external1TB after the
-shrink, so the staging budget fits the recorded layout. On the
-legacy route staging stays in ~/MontereyMigrationWork and
-/Applications on the Catalina container, gated against the same
-budget, which its 60 GB floor already exceeds. Staging paths are
-recorded in the state file by phases A and B.
+- **Internal physical disk:** EFI partition, then one APFS
+  container holding Macintosh HD - Data, Preboot, Recovery, VM,
+  and Macintosh HD mounted at `/`. Catalina boots here. This disk
+  is never resized, erased, or written by any phase.
+- **External physical disk (1.0 TB), on-disk order:** EFI
+  partition; Apple_CoreStorage physical volume `external1TB`
+  (about 949.9 GB); Apple_Boot `Boot OS X` (134.2 MB);
+  Apple_CoreStorage physical volume `Ubuntu` (about 49.9 GB);
+  Apple_Boot `Boot OS X` (134.2 MB). There is no APFS on this
+  disk before phase S.
+- **external1TB** is a CoreStorage logical volume (Apple_HFS,
+  about 949.5 GB, unlocked encrypted) on its physical volume,
+  mounted at `/Volumes/external1TB`. **Ubuntu** is likewise a
+  logical volume (about 49.5 GB, unlocked encrypted) on its
+  physical volume. The Ubuntu stack and both Apple_Boot booter
+  partitions are never touched; they are accounted by count,
+  size, and position in every read-back.
+- After phase S, a new Apple_APFS partition (about 100 GB) sits
+  between the external1TB physical volume and the Ubuntu physical
+  volume, holding the Monterey container and volume. The booter
+  that followed external1TB may move to the other side of the new
+  partition; both orders are accepted, everything else must match.
 
 ## Permanent flags — read before ARM
 
-- **Unsupported by Apple.** Monterey does not support MacBookAir5,2.
-  This is a patched install. Apple support will not help with it.
+- **Unsupported by Apple.** Monterey does not support
+  MacBookAir5,2. This is a patched install. Apple support will
+  not help with it.
 - **SIP lowered permanently on the Monterey volume.** The HD 4000
-  graphics root patches require lowered System Integrity Protection
-  (csr-active-config 0x803, SecureBootModel Disabled, set by OCLP).
-  That is a permanent security reduction on that volume, not a
-  temporary install step.
-- **Root patches are wiped by macOS updates.** Every Monterey update
-  removes the graphics patches; the machine may boot unaccelerated
-  or not at all until root patches are reapplied from
-  OpenCore-Patcher.app. Reapply after every update, every time.
+  graphics root patches require lowered System Integrity
+  Protection (csr-active-config bytes 03080000, SecureBootModel
+  Disabled). Phase B builds with `--disable_sip --disable_smb`
+  and gates the built config.plist on exactly those values
+  before any EFI copy; a build without them STOPs. That is a
+  permanent security reduction on that volume, not a temporary
+  install step.
+- **Root patches are wiped by macOS updates.** Every Monterey
+  update removes the graphics patches; the machine may boot
+  unaccelerated until root patches are reapplied. Reapply with
+  phase E after every update, every time.
 - **No delta updates.** Updates on a patched install are full
   downloads of about 12 GB, not small deltas.
-- **Monterey security is frozen.** 12.7.6 (2024-07-29) is the final
-  Monterey release. No security updates have shipped since and none
-  are expected. Every month, Monterey is one month staler.
-- **4 GB RAM performance.** Monterey on 4 GB is slow and swap-heavy.
-  Expect single-application work, long launches, and beachballs
-  under memory pressure. The external USB hard disk adds its own
-  slowness; the drive must stay connected to boot Monterey.
-- **Unsigned Academy tooling.** First open is right-click, then Open.
+- **Monterey security is frozen.** 12.7.6 (2024-07-29) is the
+  final Monterey release. No security updates have shipped since
+  and none are expected. Every month, Monterey is one month
+  staler.
+- **4 GB RAM performance.** Monterey on 4 GB is slow and
+  swap-heavy. Expect single-application work, long launches, and
+  beachballs under memory pressure. The external disk must stay
+  connected to boot Monterey.
+- **Unsigned Academy tooling.** No Gatekeeper GUI step is
+  assigned: run the menu from Terminal with
+  `bash MontereyMigration.app/Contents/Resources/MontereyMigration.command`
+  (adjust the path to where the app sits). Double-clicking the
+  app, which opens Terminal, is an optional named exception.
   The scripts are readable in the bundle; read them before ARM.
+- **external1TB does not grow back.** Phase S shrinks it by
+  100 GB permanently as far as this package is concerned. Deleting
+  Monterey later does not restore the space; reclaiming it is a
+  separate owner-ruled operation this package does not automate.
 
 ## What is fetched, never redistributed
 
-This package contains no Apple installer and no OCLP binary. Phase A
-fetches both at runtime, pinned by size and hash, and verifies
-package signatures before any use (see PIN.md):
+This package contains no Apple installer and no OCLP binary.
+Phase A fetches both at runtime, pinned by size and hash, and
+verifies package signatures before any use (see PIN.md):
 
 - OpenCore-Patcher.pkg 2.5.1 from the dortania GitHub release.
   License is mixed (BSD-4 repository, GPL and Apple binaries
@@ -106,144 +116,223 @@ package signatures before any use (see PIN.md):
 A pin or signature mismatch is a STOP. The package never searches
 for an alternative artifact.
 
+## Staging
+
+Downloads and both staged apps live on external1TB, never on the
+internal Catalina container (about 12.7 GB not allocated) and
+never on the Monterey volume:
+
+- Work dir: `/Volumes/external1TB/MontereyMigrationWork`
+- Installer app: `/Volumes/external1TB/Applications/Install macOS Monterey.app`
+- OpenCore-Patcher.app: `/Volumes/external1TB/Applications/OpenCore-Patcher.app`
+  (the pinned package installs the real app under
+  `Library/Application Support/Dortania` on that volume with an
+  Applications alias; phase B uses the alias path)
+- OpenCore build output: `MontereyMigrationWork/Build-Folder/OpenCore-Build`
+- A copy of MontereyMigration.app in the work dir, so phases E
+  and D run from external1TB after Monterey first boots.
+
+A staging free-space gate runs in the dry run of phases A and B
+on external1TB: downloads still missing (13,147,310,146 bytes for
+both) plus the installer app budget (13,000,000,000 bytes) plus
+OpenCore-Patcher.app (1,500,000,000 bytes) plus a
+5,000,000,000-byte margin — 32,647,310,146 bytes required in
+phase A with nothing downloaded yet, 19,500,000,000 bytes in
+phase B. Insufficient staging space stops with figures before
+ARM; staging never falls back to the internal container. Phase S
+already requires at least 150 GB free inside external1TB before
+shrinking, so at least 50 GB remains after.
+
 ## Phases
 
-- **Phase S — space.** Run first when phase A stops on space. Dry
-  run: read-only layout inventory (partition order and adjacency
-  from diskutil), every gate, and the exact planned command with
-  byte sizes. Type ARM to run the one resizeVolume command
-  described above; the external1TB identity fingerprint, free
-  space, adjacency, and boot-container identity are re-verified
-  immediately before the write and the partition table is read
-  back after it. Read-back identity is by substance, not BSD name:
-  partition insertion may renumber identifiers (for example Ubuntu
-  disk2s4 to disk2s7, the Catalina container disk3 to disk5), and
-  that is accepted when type, name, exact size, and exact adjacent
-  order verify. Any substantive mismatch stops with exact figures;
-  there is no retry and no second shrink.
-- **Phase A — fetch and verify.** Dry run: inventory and gates
-  (exact model, Catalina 10.15.x, AC power, RAM report, 60 GB free
-  floor on the target container — the Monterey container when
-  phase S provisioned it — backup recency). If no Monterey
-  container is provisioned and the Catalina container is below the
-  floor, phase A stops and directs you to phase S first. The dry
-  run names the staging route, work dir, and both staged app paths
-  and gates staging free space as described above. Type ARM to
-  download both pinned artifacts into the staging work dir and
-  verify them. No partition or system change.
-- **Phase B — installer media and volume.** Dry run first. You name
-  the exact USB device (16–256 GB, external, USB protocol); the
-  script fingerprints it, resolves the mounted USB volume and
+Run them in order S, A, B, C, E, D. Phases A and B before
+Monterey is provisioned stop plainly: run phase S first.
+
+- **Phase S — space.** Dry run: read-only layout inventory
+  (physical/virtual/synthesized disks distinguished, on-disk
+  partition order, CoreStorage stacks cross-checked across
+  `diskutil list`, `diskutil apfs list`, `diskutil coreStorage
+  list`, `diskutil info`, and `df`), every gate, and the exact
+  planned command with byte sizes. Gates include: exact model,
+  Catalina 10.15.x, AC power; external1TB mounted at
+  `/Volumes/external1TB`, External, HFS+, about 949.5 GB logical
+  volume class (an already-shrunk about 849 GB class without
+  Monterey provisioned is a STOP); at least 150 GB free inside
+  external1TB by `df`; Ubuntu stack present exactly once; no
+  Monterey provisioned; marker/state double-shrink guards; live
+  Time Machine destination and latest-backup reporting with typed
+  OVERRIDE when the backup gate warns. Type ARM to run the one
+  surgery command:
+
+  `diskutil coreStorage resizeStack <LV-UUID> <PV-UUID> <new-LV-bytes>B APFS Monterey 0b`
+
+  where new LV bytes is the current external1TB logical volume
+  size minus 100,000,000,000. This is the documented CoreStorage
+  mechanism that shrinks the logical volume and its physical
+  volume together, moves the associated booter, and creates the
+  new APFS partition in the freed gap. The identity fingerprint
+  (logical/physical volume identifiers and UUIDs, volume UUID,
+  exact sizes, whole disk, Ubuntu stack, internal signature,
+  booters, sequence) is re-verified immediately before the write.
+  Read-back requires: external1TB logical and physical volumes
+  each shrunk 95–105 GB; Monterey APFS partition between the
+  external1TB and Ubuntu physical volumes with the Monterey
+  volume present and at least 60 GB free; Ubuntu sizes unchanged;
+  internal disk unchanged; booters accounted. Any mismatch stops
+  as partial state with the marker left in place. There is no
+  retry and no second shrink. If the command fails and read-back
+  proves nothing changed, the marker is removed and re-running
+  still requires an owner ruling first.
+- **Phase A — fetch and verify.** Dry run: gates (exact model,
+  Catalina 10.15.x, AC power, RAM report, full layout
+  verification, 60 GB free floor on the Monterey container,
+  staging budget, backup reporting). Type ARM to download both
+  pinned artifacts into the staging work dir and verify size,
+  hash, and signature. No partition or system change.
+- **Phase B — installer media and OpenCore.** Dry run first. You
+  name the exact USB device (16–256 GB, external, USB protocol);
+  the script fingerprints it, resolves the mounted USB volume and
   verifies in the dry run, before ARM, that the volume belongs to
-  that fingerprinted device (however the volume was named), and
-  re-verifies the fingerprint immediately before createinstallmedia
-  erases that device and only that device. It always installs the
-  pinned Monterey installer and OpenCore-Patcher packages over any
-  pre-existing staged apps, at the staging paths named in the dry
-  run (external1TB/Applications on the space route, /Applications
-  on the legacy route), and gates both app versions exactly, then
-  ensures the Monterey volume: a volume phase S provisioned in its
-  own container is verified and reused with no addVolume; only
-  when no Monterey volume exists does phase B add one to the
-  Catalina container. Typed ARM plus a second typed
-  confirmation naming the device are both required.
-- **Phase C — your hands.** PHASE-C.md, screen by screen: build and
-  install OpenCore with the OCLP GUI onto the external disk EFI
-  partition recorded by phase B, boot through OpenCore, install
-  Monterey to the Monterey volume, apply root patches. Every screen
-  has an expected result and a stop condition.
-- **Phase D — verify.** Read-only checks on Monterey: OS version and
-  build, graphics acceleration, SIP state, Wi-Fi, Bluetooth, audio,
-  sleep and wake (manual), JavaDistro presence. PASS, FAIL, WARN,
-  and MANUAL lines; non-zero exit on any FAIL.
+  that fingerprinted device. A blank USB device with no mounted
+  volume is formatted by the script itself after ARM and the
+  typed device confirmation (`diskutil eraseDisk JHFS+
+  USBINSTALL GPT <device>`, that device only) — no Disk Utility
+  step is assigned. After ARM and a second typed confirmation
+  naming the exact device, phase B re-verifies both artifacts,
+  installs the pinned installer app and OpenCore-Patcher.app to
+  external1TB staging and gates their versions, builds OpenCore
+  with the OCLP command line (`--build --model MacBookAir5,2
+  --disable_sip --disable_smb`), gates the built config.plist
+  semantics (SecureBootModel Disabled, csr-active-config bytes
+  03080000) and a firmware boot path
+  (System/Library/CoreServices/boot.efi or EFI/BOOT/BOOTx64.efi)
+  before any EFI copy, then installs the built EFI payload onto
+  the external physical disk's EFI partition (mount, copy,
+  SHA-256 read-back of config.plist, OpenCore.efi, and the boot
+  path, unmount; pre-existing payloads are moved aside, never
+  deleted — a deviation from OCLP install.py, which deletes —
+  bounded at fewer than 4 previous payloads with a free-space
+  gate, because accumulation on the 209.7 MB EFI partition can
+  fill it mid-copy; a pre-existing EFI/BOOT is moved aside only
+  when the build contains EFI/BOOT, otherwise left untouched),
+  copies
+  MontereyMigration.app into the work dir, re-verifies the USB
+  fingerprint immediately before `createinstallmedia` erases that
+  device and only that device, and reuses the Monterey volume
+  phase S provisioned. Phase B never adds a volume and never
+  changes a partition.
+- **Phase C — boot selection only.** PHASE-C.md, screen by
+  screen: Option-boot EFI Boot on the external disk, pick Install
+  macOS Monterey in the OpenCore picker, install to the Monterey
+  volume, first-boot Monterey through OpenCore. No OCLP GUI, no
+  Disk Utility.
+- **Phase E — root patches, command line.** On Monterey, run
+  from the staged app on external1TB. Dry run gates model,
+  Monterey 12.7.x, AC, pinned package on external1TB, graphics
+  state, and lowered SIP. Type ARM: the pinned
+  OpenCore-Patcher.pkg installs to the Monterey system volume
+  (app plus privileged helper), then `OpenCore-Patcher
+  --patch_sys_vol` applies the HD 4000 root patches. OCLP
+  2.5.1 exits 0 even when patching fails internally, so phase E
+  records patched only on positive output evidence (patchset
+  install, "- Patching complete", and reboot lines, no failure
+  line); anything else STOPs as unproven. Side effect: OCLP
+  also installs its auto-patcher LaunchAgent, which can prompt
+  in a GUI window after future updates — that window is not
+  this package's route; stop, report it, reapply with phase E.
+  Reboot through OpenCore when asked. Re-run phase E after
+  every Monterey update.
+- **Phase D — verification.** Read-only on Monterey after phase E
+  and a reboot: model, OS version and build, graphics Metal,
+  SIP state, Wi-Fi, Bluetooth, audio, JavaDistro presence, and
+  the named-exception physical sleep/wake lid check. Exits
+  non-zero on any FAIL.
 
-Logs and state live in ~/Library/Logs/AcademyMontereyMigration.
-Downloads and staged apps live at the staging paths recorded in
-the state file: on the space route
-/Volumes/external1TB/MontereyMigrationWork and
-/Volumes/external1TB/Applications (about 27 GB on external1TB,
-none of it on the Catalina container); on the legacy route
-~/MontereyMigrationWork and /Applications (about 27 GB of Catalina
-container space). After a phase D pass, delete the staging work
-dir and both staged apps to reclaim that space on whichever volume
-holds them; everything can be re-fetched by phase A if ever needed
-again. Do not delete staging before phase C finishes: phase C
-opens OpenCore-Patcher.app from its staged location.
+## Backup gate, stated honestly
 
-## Gates, all fail-closed
+Phases S, A, and B read `tmutil destinationinfo` and
+`tmutil latestbackup` live on Catalina and report the actual
+destination name, mount, and ID plus the latest backup visible
+to this Catalina system and its age, or that none is visible.
+At the 2026-12-20 inventory, Catalina reported destination
+`external1TB` at `/Volumes/external1TB`; an earlier screenshot
+showed a destination named `Ubuntu` with a 2026-12-19 backup.
+That discrepancy is unresolved and this package does not guess:
+it reports what tmutil shows at run time. A destination on
+external1TB or Ubuntu sits on the external physical disk phase
+S shrinks and repartitions, so the backup shares the surgery
+disk: the gate WARNs and ARM requires a typed OVERRIDE however
+recent that backup is. A visible backup is never claimed to
+cover this Catalina system, and none visible does not prove
+none exists elsewhere. When the gate warns, ARM requires a
+typed OVERRIDE, logged in the state file.
 
-Exact model MacBookAir5,2. Starting OS Catalina 10.15.x for phases
-S, A, and B; Monterey 12.7.x for phase D. AC power required. RAM
-under 8 GB warns and continues — this rig has 4 GB by design.
-Free-space floor 60 GB on the target container (install about
-26 GB, staged installer about 12 GB, one future full update about
-12 GB, patches, snapshots, swap). On this rig the Catalina
-container showed 12 GB free against that floor, which is why
-0.2.0 adds phase S. external1TB must show at least 150 GB free
-before phase S shrinks it: the 100 GB shrink plus a 50 GB margin
-so external1TB keeps at least 50 GB free afterward, which also
-covers the staging budget. The staging gate described above runs
-before ARM in phases A and B on the actual staging volume. The
-layout's Catalina container must be the container this Catalina
-system booted from, or phases S, A, and B stop on boot-container
-mismatch. Time Machine backup under 7 days old as visible to this
-Catalina system, or a typed OVERRIDE. No backup visible to this
-system does not prove no backup exists elsewhere, and no earlier
-backup is claimed to cover the current Catalina system. Dry run
-is the default everywhere; typed ARM, exactly, with no padding,
-before any write. The package never erases a whole disk, never
-converts a filesystem, and never writes the internal disk or the
-Ubuntu partition. The only partition change is the single phase S
-shrink of external1TB; the other writes are the staging downloads
-and staged apps, the phase S marker on external1TB, logs and
-state, the legacy-route Monterey volume add, and
-createinstallmedia erasing the one named, fingerprinted USB
-device. Off-machine test hooks (MONTEREY_TEST_* readings and path
-redirects) ship in the scripts but are inert unless a test-mode
-marker file exists in the home folder; never create
-~/.academy-monterey-migration-test-mode on the rig. Environment
-alone cannot trigger them, the pins have no override, and ARM is
-always typed.
+## Rollback and removal
 
-## Rollback
+- **Rollback at any point:** reboot holding Option and pick
+  Macintosh HD (Catalina, internal disk). Catalina is untouched
+  by every phase. OpenCore on the external EFI partition does not
+  change the internal disk's bootability.
+- **Remove OpenCore from the external EFI:** boot Catalina, mount
+  the external EFI partition by command line
+  (`sudo diskutil mount <EFI-partition-id>`, identifier from
+  `diskutil list` on the external physical disk), and delete the
+  `EFI/OC` folder plus the `System` folder and `boot.efi` phase B
+  copied there. Any `OC-previous-*`, `System-previous-*`,
+  `BOOT-previous-*`, or `boot-previous-*.efi` payload phase B
+  moved aside is yours to restore or delete; phase B STOPs
+  before writing once 4 or more accumulate. Then unmount.
+- **Shrunk but no Monterey container (partial phase S):** if
+  read-back ever reports external1TB shrunk with no Monterey
+  APFS container in the gap, stop and report exactly; creating
+  the container by hand in the freed gap is an owner-ruled
+  command-line act, not a re-run of phase S (no second shrink).
+- **Remove Monterey:** boot Catalina and delete the Monterey
+  volume and its container by command line with identifiers read
+  live from `diskutil apfs list` (`diskutil apfs deleteVolume`,
+  then `diskutil apfs deleteContainer` on the Monterey container
+  only). Never delete Ubuntu, external1TB, either booter, or the
+  internal container. Deleting Monterey does not grow external1TB
+  back; the 100 GB stays unallocated until an owner-ruled
+  operation reclaims it. This package does not automate removal.
+- **USB installer media** can be erased or repurposed after phase
+  D passes; keeping it is the recovery route for reinstalling
+  Monterey.
+- **Staging cleanup** after phase D passes: the work dir and
+  staged apps on external1TB (about 25 GB) may be deleted by
+  hand. Keep OpenCore-Patcher.pkg or the staged app if you want
+  phase E reapply without re-downloading; phase E needs the
+  pinned package in the work dir.
 
-1. Reboot holding Option. Pick Catalina-External for Catalina, or
-   the High Sierra volume for the internal rig. Monterey and
-   OpenCore are bypassed entirely; nothing needs repair.
-2. To remove Monterey: boot Catalina, open Disk Utility, and
-   delete the Monterey volume, then its container when Disk
-   Utility offers container deletion for that Monterey container
-   only (space-phase route), or delete the Monterey volume only
-   when it shares the Catalina container (legacy route). Never
-   delete the Ubuntu partition, external1TB, or the Catalina
-   container, and never erase the disk; Catalina-External lives in
-   the Catalina container.
-3. To remove OpenCore: boot Catalina, mount the external disk EFI
-   partition recorded in the phase B state file
-   (diskutil mount <efi-partition>), and delete the EFI/OC folder
-   and EFI/BOOT folder that OCLP installed there. If any other
-   folder is present, stop and inspect before deleting anything.
-   Unmount with diskutil unmount. Option-boot then offers only the
-   Apple volumes again.
-4. The USB installer media can be erased in Disk Utility at any
-   time; nothing on it is needed after install. The staging work
-   dir and staged apps can be deleted from their recorded staging
-   paths once Monterey is removed or phase D has passed.
-5. Redo after rollback is not automated. Deleting the Monterey
-   container does not grow external1TB back, so a second phase S
-   run would shrink it again and the recorded size-class gate
-   refuses that. A redo first needs an owner ruling and manual
-   restoration of external1TB to its recorded size class in Disk
-   Utility, then owner cleanup of the guards: confirm with
-   diskutil list and diskutil apfs list that no Monterey container
-   exists, move ~/Library/Logs/AcademyMontereyMigration/state.txt
-   aside, and remove /Volumes/external1TB/.AcademyMontereySpace if
-   present. Only then re-run the phase S dry run and read every
-   line before ARM. Never clear those guards while a Monterey
-   container still exists.
+## Known limits, stated
 
-## License
+- Whether the pinned distribution packages accept a non-boot
+  target volume (`installer -target /Volumes/external1TB` for
+  both InstallAssistant.pkg and OpenCore-Patcher.pkg in phase B)
+  is rig-unproven; version gates after install fail closed
+  either way.
+- The OCLP analytics opt-out phases B/E attempt
+  (`DisableCrashAndAnalyticsReporting`) is best-effort, not
+  proven: the preference may not flush before OCLP reads it.
+- Phase E installs OCLP's auto-patcher LaunchAgent as an OCLP
+  side effect; it can prompt in a GUI window after future
+  updates. That window is not this package's route.
+- The resizeStack APFS triplet, OCLP `--build` on Catalina,
+  createinstallmedia, and `--patch_sys_vol` on this rig are
+  rig-unproven until run; every phase fails closed.
 
-Academy-original tooling under the Academy License (revocable).
-Apple and OpenCore Legacy Patcher artifacts are fetched at runtime
-under their own licenses and are not part of this package.
+## State and logs
+
+State and per-phase logs live in
+`~/Library/Logs/AcademyMontereyMigration` on the booted system.
+Phase S also leaves a marker file on external1TB while its
+surgery is unproven; a leftover marker means partial state —
+report it, do not delete it and re-run.
+
+## Test hooks — never on the rig
+
+Off-machine gate tests use environment hooks that are inert
+unless `~/.academy-monterey-migration-test-mode` exists. Never
+create that marker on the rig. `MONTEREY_USB_DEVICE` and
+`MONTEREY_USB_VOLUME` are documented owner inputs, fingerprinted
+and verified before ARM either way.

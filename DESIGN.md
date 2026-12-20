@@ -1,221 +1,257 @@
-# DESIGN — OCLP Monterey migration package
+# MontereyMigration 0.2.1 — design (remedy build, not published)
 
-## 0.2.0 addendum (builder hand, 2026-12-20): phase S, space
+Status: **working**. Built 2026-12-20 as a remedy under AGENTS.md
+§6 after 0.2.0 STOPped on the rig. Not published; a different
+hand verifies, another publishes. Rig sequence not yet run.
 
-Rig phase A of 0.1.0 stopped correctly: MacBookAir5,2, Catalina
-10.15.8, 12 GB free against the 60 GB floor on the Catalina
-container, nothing changed. Justin ruled 2026-12-20 01:37 EST to
-automate container grow +100 GB and build and publish 0.2.0; this
-build is the build half only, staged for a different verifier and
-publisher.
+## Root cause of 0.2.0
 
-Deviation, plainly: the Catalina container cannot grow into the
-space a further external1TB shrink would free. The external GPT
-order is EFI, external1TB HFS+, Catalina APFS container, Ubuntu
-CoreStorage, Apple_Boot; the Catalina container was inserted
-immediately after external1TB, so freed space precedes it and an
-APFS container grows only forward, toward Ubuntu. Phase S instead
-shrinks external1TB by a further 100 GB and creates a new APFS
-container holding the Monterey volume in the freed space, between
-external1TB and the Catalina container. Same +100 GB, same
-rollback (boot Catalina; delete the Monterey volume/container).
-One command, runtime-discovered partition identifier, typed ARM,
-identity fingerprint re-verified immediately before the write,
-partition table read back after it, no retry, no second shrink
-(state file plus marker guard). external1TB must show 150 GB free
-before the shrink (100 GB shrink plus 50 GB margin left on
-external1TB). Phase A floors on the Monterey container when
-provisioned and otherwise stops directing the owner to phase S;
-phase B reuses a provisioned Monterey volume with no addVolume
-and keeps the legacy addVolume route only when no Monterey volume
-exists and the Catalina container meets the floor. Backup wording
-distinguishes no backup visible to this Catalina system from no
-backup existing; no earlier backup is claimed to cover Catalina.
-All 0.1.0 pins, permanent flags, and phases C/D stand, with
-PHASE-C target-volume wording updated for the two-container
-layout. The 0.1.0 design record follows unchanged.
+0.2.0 `lib/space.sh` parsed human `diskutil list` output treating
+virtual and synthesized records as GPT partitions. It matched
+Apple_HFS `external1TB` at index 0 with identifier disk5 — the
+CoreStorage logical volume, not a partition — set the external
+whole disk to disk5, then searched disk5 for an
+Apple_CoreStorage Ubuntu partition and an external Catalina APFS
+volume. Neither exists there or anywhere as modeled. Rig STOP
+2026-12-20 02:03 at menu A; nothing was changed. The false model
+(external Catalina container, external1TB as a plain HFS
+partition, a legacy same-container route, an internal High
+Sierra disk in this migration) is retracted in full.
 
-Verifier fix rebuild (same day, staged zip superseded): staging
-moved off the Catalina container on the space route. Downloads,
-the expanded installer app, and OpenCore-Patcher.app stage on
-external1TB (MontereyMigrationWork and Applications folders,
-installer -target the external1TB mount), gated before ARM on
-external1TB free space against downloads still missing plus both
-app budgets plus margin (32,647,310,146 bytes in phase A,
-19,500,000,000 in phase B); the Monterey volume is never a
-staging area because phase C requires it empty or near-empty, and
-the legacy route keeps home and /Applications staging under the
-same budget gate. Post-surgery read-back identity is by substance
-(type, name, exact size, exact adjacent index), accepting
-identifier renumbering after partition insertion, with marker and
-state reconciliation on an already-provisioned re-run. The layout
-Catalina container must equal the boot container in phases S, A,
-and B. Typed ARM, OVERRIDE, menu, and device confirmations match
-exactly with no whitespace padding, and test hooks are inert
-without a home-folder test-mode marker file.
+## Rig reality (inventory 2026-12-20 02:04 EST)
 
----
+- Internal physical disk 60.7 GB: EFI; Apple_APFS container
+  ceiling 60,456,656,896 B, not allocated 12,734,033,920 B,
+  holding Macintosh HD - Data, Preboot, Recovery, VM, and
+  Macintosh HD mounted `/`. Catalina 10.15.8 boots internal.
+- External physical disk 1.0 TB, on-disk order: EFI;
+  Apple_CoreStorage `external1TB` 949.9 GB; Apple_Boot 134.2 MB;
+  Apple_CoreStorage `Ubuntu` 49.9 GB; Apple_Boot 134.2 MB.
+  No APFS on the external disk.
+- Virtual disks: Apple_HFS Ubuntu +49.5 GB, Logical Volume on
+  the Ubuntu PV, unlocked encrypted; Apple_HFS external1TB
+  +949.5 GB, Logical Volume on the external1TB PV, unlocked
+  encrypted. A GoogleUpdater disk image is ignored.
+- tmutil on Catalina: destination `external1TB` at
+  `/Volumes/external1TB`, ID
+  A837391C-5804-4F81-87BA-B876EB296304. An earlier screenshot
+  showed destination Ubuntu, latest 2026-12-19 16:27.
+  Discrepancy unresolved; the backup gate reports live tmutil
+  output and never claims coverage.
 
-Authorization: Justin Spencer Smith, 2026-12-19 23:33 EST, "Begin
-designing that migration and publish to JavaDistro when ready." This
-document and package are the build half only. Publication happens
-later by the coordinator after independent verification. No rig
-execution is authorized by this build. The OCLP lane foreclosed in
-changes/0075 is reopened by that ruling; the Catalina package
-remains the official-support default and the rollback.
+Identifiers above are inventory examples. Production code
+discovers every identifier at runtime and hardcodes none.
 
-Rig: MacBookAir5,2 (MacBook Air 13-inch, Mid 2012), 4 GB RAM, Intel
-HD Graphics 4000. Catalina 10.15.7 is the highest official macOS and
-now runs from the external APFS volume Catalina-External. Internal
-disk holds High Sierra; the external 1 TB disk also holds
-external1TB data and an Ubuntu partition. None of those surfaces is
-written by this package.
+## Layout model and parser
 
-## Target and evidence
+Human text over `-plist`, chosen for Bash 3.2/BSD feasibility,
+cross-checked across four sources so no single parse is trusted:
 
-| Item | Value | Source |
-|---|---|---|
-| Target OS | macOS Monterey 12.7.6, build 21H1320, released 2024-07-29, final Monterey, no security updates since | Apple https://support.apple.com/en-ca/109033 and https://support.apple.com/en-gb/120910 |
-| InstallAssistant.pkg | 12,409,187,001 bytes, SHA-1 c6c739887291bb4ac38f62e98a783ea078c7a529, Apple CDN payload via AppleDB metadata | OCLP 2.5.1 acquisition route; pinned URL in PIN.md |
-| Model support | MacBookAir5,2 OCLP-supported; HD 4000 root patches required on Monterey; SIP lowered permanently (csr-active-config 0x803); amfi=0x80 or AMFIPass stage-dependent; SecureBootModel Disabled | https://dortania.github.io/OpenCore-Legacy-Patcher/MONTEREY-DROP.html and POST-INSTALL.html |
-| OCLP | 2.5.1 stable (2026-09-19), OpenCore-Patcher.pkg 738,123,145 bytes, SHA-256 e4b65f633f97818b26135ba19e528e59dd100a986cf11bdcde62ef51f1e1603a, matching the GitHub asset digest | https://github.com/dortania/OpenCore-Legacy-Patcher/releases/download/2.5.1/OpenCore-Patcher.pkg |
-| OCLP signer | Developer ID Installer: Mykola Grymalyuk (S74BDJXQMD), notarized — third-party reported, therefore gated at runtime by pkgutil --check-signature with STOP on mismatch | Researcher evidence; runtime gate is the authority |
-| Update behaviour | Root patches wiped by macOS updates, reapply required; delta updates unavailable, full about 12 GB downloads | OCLP post-install documentation |
-| Why not newer | Ventura and later need AVX2 workarounds on Ivy Bridge (no AVX2 in this CPU); Sonoma and Sequoia are heavier on 4 GB, Sequoia adds MetallibSupportPkg. Monterey is the practical ceiling | OCLP documentation; estate kit rule 4–8 GB RAM to Monterey |
-| Why not Big Sur | Big Sur keeps full SIP but is older; Temurin supported-platform floor is macOS 12 by vendor policy, so Big Sur does not unlock current Java | Vendor policy; researcher evidence |
+- `diskutil list`: headers classified internal/external ×
+  physical/virtual/synthesized; partitions in on-disk order
+  (slice numbers are not order on this rig); continuation lines
+  carry `Logical Volume on <PV>`, the LV UUID, and
+  `Unlocked Encrypted`. A plain HFS partition named external1TB
+  does not match the LV identification.
+- `diskutil apfs list`: container ceiling/not-allocated,
+  physical store, volume names and mount points. Tree-bar `|`
+  prefixes are stripped before matching; the real format was
+  verified against published output during the build, and the
+  first fixture run caught and fixed a field-offset defect here.
+- `diskutil coreStorage list`: LVG/PV/LVF/LV UUIDs, Disk fields,
+  sizes in `NNN B (x GB)` form, encryption Unlocked, volume
+  names. Each stack must be exactly one PV and one LV in its own
+  group; LV UUIDs must agree with `diskutil list`.
+- `diskutil info` on `/`, the external1TB mount, both PVs, and
+  the Ubuntu LV: exact byte sizes, location, filesystem, volume
+  UUID. CS sizes must agree within 2 GB. Free space inside
+  external1TB is gated on `df`, with info free reported beside.
 
-Design choice, installer acquisition: direct pinned fetch of
-InstallAssistant.pkg from the Apple CDN URL in PIN.md, verified by
-size, SHA-1, pkgutil Apple signer, installed-app identity, and
-Apple-anchor codesign on the installer app. Chosen over driving the
-OCLP GUI download because it is scriptable and gateable. The OCLP
-GUI route (Create macOS Installer, same Apple CDN payload via
-AppleDB) is the documented fallback in PIN.md, usable only on the
-owner's ruling if the pinned URL is retired. The scripts never
-switch routes on their own; a pin mismatch is a STOP.
+Exact sequences are required: internal EFI + boot-container
+physical store only; external pre-S `EFI CS:external1TB BOOT
+CS:Ubuntu BOOT`; post-S either booter order with one APFS
+partition between the external1TB and Ubuntu PVs. Monterey
+route is classified none / own-container / internal-container /
+ambiguous before layout verdicts, so phases A/B before
+provisioning STOP plainly with run-S-first after basic gates,
+while ambiguous or internal-container states STOP as layout
+errors in every phase.
 
-Design choice, volume placement: a new APFS volume named Monterey
-in the same external container as Catalina-External. No partition
-surgery, no shrink, no conversion, no whole-disk erase. The 60 GB
-free-space floor on that container is the gate: Monterey install
-about 26 GB, staged installer app about 12 GB, one future full
-update download about 12 GB, root-patch payloads, APFS snapshots,
-and swap headroom on 4 GB RAM. If the container cannot show 60 GB
-free, phase A and phase B STOP and name it; making room is a
-separate owner ruling, never scripted deletion.
+## Resize mechanism decision
 
-Design choice, OpenCore placement: the external disk EFI partition,
-identity recorded by phase B, installed through the OCLP GUI in
-phase C. The internal disk boot path stays Apple-clean, so High
-Sierra rollback never depends on OpenCore health. Making OpenCore
-the default boot is excluded; it needs a separate ruling after a
-phase D pass.
+Chosen surgery, exact form printed in the dry run:
 
-## Phased procedure
+    diskutil coreStorage resizeStack <LV-UUID> <PV-UUID> <new-LV-bytes>B APFS Monterey 0b
 
-- **Phase A (script, Catalina):** inventory and gates, dry run,
-  typed ARM, fetch both pinned artifacts to the work dir, verify
-  size, hash, and signature for both. Writes: work dir and logs
-  only.
-- **Phase B (script, Catalina):** gates again, USB fingerprint,
-  dry run, typed ARM plus typed device confirmation, re-verify
-  artifacts, install installer app and OCLP app, re-verify USB
-  fingerprint immediately before createinstallmedia erases that USB
-  device only, add the Monterey APFS volume, record the EFI
-  partition identity. Writes: /Applications (two apps), the named
-  USB device, one new APFS volume.
-- **Phase C (Justin's hands):** PHASE-C.md screen by screen — OCLP
-  GUI build, install OpenCore to the recorded external EFI, Option
-  boot to EFI Boot, OpenCore picker to Install macOS Monterey,
-  Disk Utility volume verification (no changes there), install to
-  the Monterey volume only, Setup Assistant, root patches, reboot.
-  Each screen states the expected result and the stop condition.
-- **Phase D (script, Monterey):** read-only verification with PASS,
-  FAIL, WARN, and MANUAL lines: model, OS 12.7.x, build, RAM warn,
-  HD 4000 Metal, SIP lowered warn, Wi-Fi, Bluetooth, audio, manual
-  sleep-wake, JavaDistro presence. Non-zero exit on any FAIL.
+New LV bytes = current external1TB LV bytes − 100,000,000,000.
 
-## Rig gate sequence for Justin
+Evidence: Mojave `diskutil(8)` man page
+(https://www.unix.com/man-page/mojave/8/diskutil; mirror
+https://ss64.com/mac/diskutil.html). Top-level `resizeVolume`
+resizes a journaled HFS+ volume/partition and does not document
+shrinking a CoreStorage PV. `coreStorage resizeVolume|resizeLV`
+shrinking only frees space inside the LVG. `coreStorage
+resizePV` shrinks the PV partition and moves the associated
+booter. `coreStorage resizeStack lvUUID|device [pvUUID] size
+[triplets]` combines resizePV and resizeLV in the correct
+sequence for the whole LVG, adjusts the HFS filesystem, the
+partition below the PV, and booter location, and new partitions
+may fill the freed gap in partitionDisk triplet manner; the man
+page example is `resizeStack LVUUID PVUUID 150g ms-dos BOOTCAMP
+0`. Both UUIDs are passed so the exact stack is named.
 
-1. Refresh in JavaDistro after publication; Monterey Migration
-   appears (Utilities, testing, floor 10.15). Download; pin must
-   verify; unzip; right-click MontereyMigration.app, Open.
-2. Menu R: read README permanent flags. Menu A: dry run. Expected:
-   every gate PASS or named WARN (RAM 4 GB warn, backup warn if
-   stale), plan naming both fetches, prompt for ARM. Stop on any
-   STOP line; report it exactly.
-3. Type ARM (and OVERRIDE only if the backup gate warned). Expected:
-   about 13 GB downloaded, four PASS gate lines (two pins, two
-   signatures), Phase A resolved. Stop on any pin or signature
-   STOP; do not hunt for substitute artifacts.
-4. Connect a 16–256 GB USB device that may be erased. Menu B lists
-   external disks and prompts for the exact whole-disk identifier
-   (for example /dev/disk3); naming nothing is a STOP.
-   Expected dry run: fingerprint line matching the physical device
-   (media name, size), plan naming the erase and the volume add.
-   Stop if the fingerprint names any other device.
-5. Type ARM, then type the exact device identifier. Admin password
-   prompts are expected twice. Expected: installer-app PASS, OCLP
-   app PASS, fingerprint PASS, media PASS, target-volume PASS, EFI
-   partition recorded, Phase B resolved.
-6. Phase C steps 1–19 in PHASE-C.md, in order, stop conditions
-   binding.
-7. Phase D on Monterey. Expected: PASS summary with RAM and SIP
-   warnings and one MANUAL sleep-wake check. Any FAIL line stops
-   the migration at working; Catalina remains the fallback and the
-   FAIL lines are the report.
+CatalinaUpgrade test-6 divergence, stated honestly: its
+identification (info fields on the mount, df free, size-class
+and free-space double-shrink guards, marker, re-verify after
+ARM) is reused in substance. Its surgery form was plain
+`diskutil resizeVolume "$EXT_ID" "${NEW_SIZE_BYTES}B" APFS
+"$TARGET_VOLUME" 0b` with EXT_ID the Device Identifier from
+info on the mount — on this rig the LV disk — and its model
+treated Part of Whole as the external physical disk, which for
+a CoreStorage LV is the LV itself. Current inventory shows
+external1TB unshrunk and no APFS on the external disk, so no
+test-6 surgery success is claimed beyond identification and
+command form. Plain resizeVolume on the LV is not the
+documented mechanism for shrinking LV+PV and creating a
+partition in the gap, so 0.2.1 uses resizeStack.
 
-## Rollback
+Fail-closed either way: fingerprint re-verified immediately
+before the single command; no sudo (Catalina precedent;
+ownership behavior unproven and named as a limit); read-back
+requires LV and PV each shrunk 95–105 GB, Monterey APFS
+partition between the PVs with volume present and ≥60 GB free,
+Ubuntu exact sizes unchanged, internal signature and boot
+ceiling unchanged, booter count/signature accounted, volume
+UUID unchanged. Command failure with read-back proving nothing
+changed removes the marker and still requires an owner ruling
+before re-run; anything else is partial state, marker left, no
+retry, no second shrink.
 
-Reboot holding Option; pick Catalina-External or High Sierra.
-Monterey and OpenCore are bypassed. Removal: delete the Monterey
-APFS volume only from Catalina Disk Utility (never the container,
-never the disk); mount the recorded external EFI partition and
-delete the EFI/OC and EFI/BOOT folders OCLP installed, stopping to
-inspect if anything else is present. Full steps in README.md.
+## Command-line-only standard (Justin, 2026-12-20 02:11 EST)
 
-## Permanent flags
+Scripted phases, CLI tools only, no OCLP GUI anywhere. Named
+exceptions, exhaustive: phase C installer/Setup Assistant
+screens, the optional double-click app launch that opens
+Terminal (bash menu route bypasses it), and phase D's physical
+sleep/wake lid check plus any audio/JavaDistro launch check
+the owner chooses — phase D does not assign those. Menu C/R
+print documents in Terminal. Verified from OCLP 2.5.1 primary
+source (tag 2.5.1, read via GitHub):
 
-Unsupported by Apple on this model. SIP lowered permanently on the
-Monterey volume. Root patches wiped by every macOS update, reapply
-required. No delta updates; full about 12 GB downloads. Monterey
-security frozen 2024-07-29. Four GB RAM and USB hard-disk
-performance limits. External drive must stay connected to boot
-Monterey. Unsigned Academy tooling, testing status.
+- `opencore_legacy_patcher/support/utilities.py` defines
+  `--build`, `--model`, `--disable_sip`, `--disable_smb`,
+  `--disk`, `--patch_sys_vol`, `--unpatch_sys_vol`,
+  `--auto_patch`, `--gui_patch`.
+- `support/arguments.py` `_build_handler`: GenerateDefaults
+  for the model, then unconditional override — sip_status is
+  False only with `--disable_sip`, secure_status False only
+  with `--disable_smb` (True otherwise, "Override Defaults
+  detected"). `efi_builder/security.py` writes
+  csr-active-config bytes 03080000 only when sip_status is
+  False and SecureBootModel Disabled only when secure_status
+  is False. Phase B always passes both flags and hard-gates
+  the built config.plist on both values before any EFI copy.
+  The earlier "builds with defaults" claim was false in
+  exactly those two settings and is retracted.
+- `sys_patch/sys_patch.py` `start_patch` returns exit 0 on
+  every internal failure (no patches required, can_patch
+  False, support-package/root mount failure, sanity-check
+  failure). Phase E therefore requires positive output
+  evidence — "- Installing Patchset:", "- Patching complete",
+  "Please reboot the machine for patches to take effect", no
+  failure line — before recording PHASE_E_PATCHED.
+  `_patch_root_vol` also installs OCLP's auto-patcher
+  LaunchAgent; disclosed, GUI prompt after future updates is
+  not this package's route. The `--disk` argument is defined
+  but unused by the 2.5.1 build handler; no phase relies on it.
+- `constants.py`: build output at
+  `<cwd>/Build-Folder/OpenCore-Build`; CLI current path is the
+  working directory (`application_entry.py`).
+- `support/install.py` `install_opencore`: mounts the EFI
+  partition as root, removes pre-existing EFI/OC, System,
+  boot.efi, copies EFI/OC and System, copies boot.efi when
+  present, converts to EFI/BOOT/BOOTx64.efi only when boot_efi
+  is set (default False; EFI/BOOT otherwise untouched),
+  unmounts. Phase B replicates this with fingerprinting,
+  boot-path presence gate (System/Library/CoreServices/
+  boot.efi or EFI/BOOT/BOOTx64.efi), bounded move-aside
+  instead of deletion (fewer than 4 previous payloads plus
+  payload-plus-10 MB free-space gate; EFI/BOOT moved aside
+  only when the build contains it), and SHA-256 read-back of
+  config.plist, OpenCore.efi, and the boot path.
+- `ci_tooling/build_modules/package.py`: the pkg installs the
+  app to `Library/Application Support/Dortania/OpenCore-Patcher.app`
+  and the SUID helper to `Library/PrivilegedHelperTools/…`
+  under the target, with an Applications alias from postinstall.
+  `support/subprocess_wrapper.py` runs root operations through
+  that helper, so phase E installs the pinned pkg to `/` on
+  Monterey before `--patch_sys_vol`. Whether either pinned
+  distribution pkg accepts the non-boot staging target
+  (external1TB) is rig-unproven; version gates fail closed.
+- Analytics: phases B/E attempt
+  `DisableCrashAndAnalyticsReporting` before invoking OCLP;
+  best-effort only, not proven (preference may not flush
+  before OCLP reads the legacy plist; analytics thread starts
+  at process entry). No copy claims it is set.
+- Backup gate: a Time Machine destination on external1TB or
+  Ubuntu shares the external physical disk phase S
+  repartitions, so it WARNs and requires OVERRIDE however
+  recent; only an off-surgery-disk recent backup passes.
 
-## Risks
+Phase C is boot selection only. A blank USB device is formatted
+by phase B itself (`diskutil eraseDisk JHFS+ USBINSTALL GPT
+<device>`) after ARM and typed device confirmation; no Disk
+Utility step exists. Justin's hands: typed ARM/OVERRIDE/device
+confirmation, admin password for sudo, phase C screens, and
+the named exceptions above.
 
-- The Catalina container may not have 60 GB free (100 GB container,
-  Catalina installed). The gate STOPs and names it; the remedy is
-  an owner ruling on space, not scripted deletion. This is the
-  most likely first STOP.
-- The pinned InstallAssistant CDN URL may be retired by Apple. The
-  package STOPs; the OCLP GUI fallback needs an owner ruling.
-- The OCLP signer is third-party reported. The runtime pkgutil gate
-  is the authority; a mismatch STOPs before any use.
-- InstallAssistant.pkg installing cleanly on Catalina 10.15.7 and
-  createinstallmedia running from it are expected but unproven
-  until the rig run.
-- OCLP GUI screens may differ in wording from PHASE-C.md. The stop
-  conditions are written against meaning, not exact labels; a
-  screen that cannot be matched is a stop.
-- Root patching, sleep-wake, Wi-Fi, Bluetooth, and audio on this
-  exact unit are unproven until phase D read-back.
-- A Monterey update accepted casually wipes root patches and can
-  leave the volume unaccelerated or unbootable until repatched.
-  The README and phase C state this at every surface.
-- APFS volume sharing means Monterey snapshots and swap compete
-  with Catalina for container space; the 60 GB floor is the buffer,
-  not a guarantee.
+## Phases
 
-## Not proven until rig read-back
+S space (resizeStack, above). A fetch/verify pinned artifacts
+to external1TB staging. B installer media + OCLP CLI build +
+EFI install + staged app copy; reuses the Monterey volume,
+never addVolume. C boot selection. E root patches by CLI on
+Monterey (`installer -target /`, then `--patch_sys_vol`;
+already-patched Metal state exits resolved; SIP fully enabled
+STOPs as not-booted-through-OpenCore). D read-only verification.
 
-Everything past the off-machine gate tests: both downloads at
-pinned size and hash on the rig, both signature gates against the
-real packages, installer app identity on Catalina, USB media
-creation, volume add in the real container, OCLP build and EFI
-install, OpenCore boot, Monterey install to the Monterey volume,
-root patches, graphics acceleration, Wi-Fi, Bluetooth, audio,
-sleep-wake, JavaDistro launch on Monterey, and rollback by
-Option-boot. Off-machine tests prove gate logic only. Status
-remains working until phase D passes on the rig.
+Gate order A/B: basic gates, inventory print, then plain
+run-S-first when Monterey count is 0; full layout verification,
+60 GB floor on the Monterey container, external1TB staging
+budget, and backup gate after provisioning. Staging budget:
+downloads missing + 13,000,000,000 installer app +
+1,500,000,000 OCLP app + 5,000,000,000 margin
+(32,647,310,146 B phase A empty; 19,500,000,000 B phase B).
+
+## Pins and permanent flags (unchanged)
+
+OCLP 2.5.1 pkg SHA-256
+e4b65f633f97818b26135ba19e528e59dd100a986cf11bdcde62ef51f1e1603a;
+InstallAssistant Monterey 12.7.6 build 21H1320 SHA-1
+c6c739887291bb4ac38f62e98a783ea078c7a529. Monterey unsupported
+by Apple on MacBookAir5,2; HD 4000 root patches required; SIP
+lowered permanently on the Monterey volume (csr-active-config
+bytes 03080000 via `--disable_sip`, SecureBootModel Disabled
+via `--disable_smb`, both gated in the built config); root
+patches wiped by updates, reapply phase E; no delta updates;
+Monterey security frozen 2024-07-29; 4 GB RAM limits;
+external1TB does not grow back.
+
+## Known limits, not proven
+
+- APFS triplet in resizeStack on this encrypted stack:
+  documented form, rig-unproven. Read-back fails closed.
+- resizeStack ownership/sudo behavior unproven.
+- OCLP `--build` on Catalina producing the Monterey config,
+  createinstallmedia, installer target selection, and
+  `--patch_sys_vol` on this rig: all rig-unproven until run.
+- Distribution pkgs to a non-boot target (phase B staging on
+  external1TB): rig-unproven, fail-closed version gates.
+- OCLP auto-patcher LaunchAgent installed by phase E can
+  prompt in a GUI after future updates; disclosed, not used.
+- Analytics opt-out best-effort, not proven.
+- external1TB free space at run time is a live gate (≥150 GB);
+  the fixture assumes the 2026-12-19 readout class.
+- tmutil destination discrepancy unresolved by design; a
+  destination on the surgery disk never passes without
+  OVERRIDE.

@@ -1,188 +1,99 @@
-# Phase C — your hands, screen by screen
+# Phase C — boot selection only
 
-Preconditions: phase S resolved or reported unnecessary or already
-provisioned (0.2.0 space phase), phase A verified, phase B resolved
-(installer media ready, Monterey volume provisioned — in its own
-container on the space-phase route, or added to the Catalina
-container on the legacy route — OpenCore-Patcher.app installed at
-its recorded staging path, EFI partition identity recorded in
-~/Library/Logs/AcademyMontereyMigration/state.txt). Staging paths
-are recorded in that state file: on the space-phase route the
-downloads are in /Volumes/external1TB/MontereyMigrationWork and
-both apps are under /Volumes/external1TB/Applications; on the
-legacy route downloads are in ~/MontereyMigrationWork and both
-apps are in /Applications on Catalina. The Monterey volume holds
-no staging files on either route. AC power
-connected. External drive and USB installer both connected. Budget
-two to four hours, mostly unattended install time on a USB hard disk
-with 4 GB RAM. Any screen that does not match its expected result
-is a stop condition: stop, photograph the screen, report it. Do not
-improvise past a stop condition. Rollback at every step: reboot
-holding Option and pick Catalina-External or High Sierra.
+Preconditions: phase S resolved (Monterey container provisioned
+on the external disk), phase A verified, phase B resolved
+(OpenCore installed to the external disk EFI partition by command
+line, USB installer media ready, Monterey volume ready,
+MontereyMigration.app staged in
+`/Volumes/external1TB/MontereyMigrationWork`). Catalina boots
+from the internal disk and stays untouched throughout.
 
-## C1. Build OpenCore in the OCLP GUI
+There is no OCLP GUI step and no Disk Utility step in phase C.
+Your hands are boot selection and the Apple installer screens
+only. Every screen below states what to expect and when to stop.
+Do not improvise past a stop condition; report the exact screen.
 
-1. In Catalina, open OpenCore-Patcher.app from its staged
-   location: /Volumes/external1TB/Applications/OpenCore-Patcher.app
-   on the space-phase route, or /Applications/OpenCore-Patcher.app
-   on the legacy route. The exact path is the oclp_app value
-   recorded in the state file. Stop if it is not there; do not
-   download a substitute.
-   Expected: OCLP main window with Build and Install OpenCore,
-   Create macOS Installer, Post-Install Root Patch, Settings.
-   Stop if: the app will not open, or names a different version
-   than 2.5.1. Report the exact message.
-2. Open Settings. Expected: target model MacBookAir5,2 detected.
-   Stop if: any other model is shown. Do not override the model by
-   hand; report it.
-3. Leave every other setting at the OCLP default for this model.
-   OCLP sets csr-active-config 0x803, SecureBootModel Disabled, and
-   the AMFI handling for the HD 4000 patches. Do not hand-edit
-   config.plist; a hand edit voids every gate in this package.
-4. Click Build and Install OpenCore, then Build OpenCore.
-   Expected: build log completes without errors, then an
-   Install to disk button appears.
-   Stop if: the build errors. Photograph the log tail and report it.
+## C1. Boot the installer through OpenCore
 
-## C2. Install OpenCore to the external disk EFI
+1. Shut down. Keep the external 1 TB disk and the USB installer
+   connected, and AC power plugged in.
+2. Power on holding Option until the boot picker appears.
+   Expected: Macintosh HD (Catalina, internal disk), EFI Boot
+   (OpenCore on the external disk), and Install macOS Monterey
+   (the USB installer) among the choices. There is no external
+   Catalina volume on this rig; if a picker entry suggests one,
+   stop and report the exact entries.
+3. Pick EFI Boot. Expected: the OpenCore picker, listing
+   Macintosh HD, Install macOS Monterey, and Monterey.
+4. Pick Install macOS Monterey. Expected: the macOS Recovery /
+   installer environment boots from USB through OpenCore. This
+   takes minutes on this hardware; unaccelerated graphics are
+   normal before root patches.
+   Stop if: the machine boots straight to Catalina, shows a
+   prohibitory sign, or the OpenCore picker never appears.
+   Rollback is Option-boot Macintosh HD; report the exact screen.
 
-5. Click Install to disk. Expected: a disk picker listing whole
-   disks with model and size, each with an EFI partition.
-6. Choose the external disk recorded by phase B: match the whole
-   disk and EFI partition identifier in state.txt, and the size
-   class of the 1 TB external drive.
-   Stop if: the picker does not show that disk, shows two disks you
-   cannot tell apart, or offers only the internal disk. Never
-   install OpenCore to the internal disk in this migration; the
-   internal High Sierra boot path stays Apple-clean.
-7. Confirm the EFI partition choice and enter the admin password.
-   Expected: OCLP reports OpenCore installed to the chosen EFI
-   partition and offers reboot.
-   Stop if: OCLP reports any write error. Do not retry onto a
-   different partition.
+## C2. Install to the Monterey volume
 
-## C3. Boot through OpenCore into the installer
+5. In the installer, choose Install macOS Monterey, continue
+   through the license screens, and at target selection pick the
+   volume named **Monterey** — the APFS volume phase S
+   provisioned on the external disk. Never pick Macintosh HD,
+   external1TB, or Ubuntu; if Monterey is not offered as a
+   target, stop and report the exact target list. Do not erase,
+   partition, or create anything in the installer.
+6. Let the install run. The machine reboots several times; each
+   time it must come back through OpenCore. If a reboot lands on
+   the Option picker or Catalina, hold Option, pick EFI Boot,
+   then pick the Monterey installer entry (it may be named
+   macOS Installer or Monterey) and let it continue. Do not pick
+   Macintosh HD mid-install except to abort and report.
+   Stop if: the installer reports it cannot install on this
+   computer, cannot verify, or the target volume is locked or
+   missing. Report the exact message.
 
-8. Reboot holding Option. Expected: Apple boot picker showing the
-   usual volumes plus an EFI Boot entry (OpenCore) from the
-   external disk.
-   Stop if: no EFI Boot entry appears. Boot Catalina and report the
-   picker contents exactly; do not reinstall OpenCore blindly.
-9. Pick EFI Boot. Expected: the OpenCore picker (text or graphical)
-   listing Catalina-External, High Sierra, and Install macOS
-   Monterey from the USB media.
-   Stop if: Install macOS Monterey is absent. That means the USB
-   media is not seen; report the picker list.
-10. Pick Install macOS Monterey. Expected: Apple logo, progress
-    bar, then the macOS Recovery utilities window (Restore, Install
-    macOS Monterey, Safari, Disk Utility).
-    Stop if: a prohibitory sign, a kernel panic, or a hang over
-    15 minutes with no progress. Photograph and report.
+## C3. First Monterey boot
 
-## C4. Verify the target volume, then install
+7. When installation completes, boot through OpenCore (Option,
+   EFI Boot) and pick **Monterey**. Expected: Monterey Setup
+   Assistant, then the desktop, unaccelerated (no Metal yet —
+   root patches are phase E) and possibly without Wi-Fi
+   acceleration. That is expected, not a defect.
+8. Confirm external1TB is mounted (it should appear as a volume;
+   the MontereyMigrationWork folder is on it). If external1TB
+   does not mount on Monterey, stop and report; phase E needs the
+   pinned package staged there. Do not initialize or erase
+   anything if prompted — decline and report the exact prompt.
+9. Run phase E from the staged app by command line. In Terminal:
 
-11. Open Disk Utility. Expected on the space-phase route: two
-    APFS containers on the external disk — the Catalina container
-    listing Catalina-External, and the Monterey container listing
-    the Monterey volume. Expected on the legacy route: one external
-    container listing Catalina-External and Monterey. Either way,
-    select Monterey and confirm it is APFS and empty or
-    near-empty, and confirm Catalina-External is present in its
-    container.
-    Stop if: Monterey is absent, more than one Monterey volume is
-    listed, or Catalina-External is absent.
-    Staging never writes to the Monterey volume, so empty or
-    near-empty is the expected state on both routes.
-    Stop if: Monterey is not empty or near-empty — if it holds user
-    data, an existing system, or anything you did not expect, do not
-    install over it and do not delete anything to make it empty;
-    quit the installer, boot Catalina-External, and report what the
-    volume contains. Reusing or clearing a non-empty Monterey volume
-    is a separate owner ruling, never an install-time improvisation.
-    Do not erase, partition, or create anything in Disk Utility;
-    volume creation was phase S or phase B. Never delete the
-    Ubuntu partition, external1TB, or the Catalina container.
-    Quit Disk Utility.
-12. Choose Install macOS Monterey, Continue, agree to the license.
-    Expected: a volume picker.
-13. Select the Monterey volume — and only the Monterey volume.
-    Stop if: the picker defaults to Catalina-External or any other
-    volume and Monterey is not selectable. Never install over
-    Catalina; it is the rollback.
-14. Confirm and let it install. Expected: progress with time
-    estimates that lie; several automatic reboots over one to three
-    hours on this hardware. At each reboot the machine should
-    return through OpenCore to macOS Installer or Monterey on its
-    own. If it lands in the Apple picker instead, hold Option, pick
-    EFI Boot, then pick macOS Installer (or Monterey once that
-    entry replaces it).
-    Stop if: an error dialog names a failure, or the same progress
-    value holds for over 60 minutes. Photograph and report; do not
-    power-cycle mid-write more than once.
+   `bash /Volumes/external1TB/MontereyMigrationWork/MontereyMigration.app/Contents/Resources/MontereyMigration.command`
 
-## C5. First boot and root patches
+   then choose E at the menu, read the dry run, type ARM, and
+   enter the admin password where sudo asks. Phase E installs
+   the pinned OpenCore-Patcher.pkg to the Monterey system volume
+   and applies root patches with `OpenCore-Patcher
+   --patch_sys_vol`, recording patched only on positive output
+   evidence. No OCLP window opens during phase E; if one does,
+   stop and report it — that is not this package's route.
+   (OCLP's auto-patcher LaunchAgent, installed as a phase E
+   side effect, can prompt in a GUI window after future
+   updates; same rule: stop, report, reapply with phase E.)
+10. Reboot through OpenCore when phase E asks (Option, EFI Boot,
+    Monterey). Expected: accelerated desktop. Then run phase D
+    from the same staged app and report its summary line exactly.
 
-15. Expected: Setup Assistant on Monterey (language, region,
-    accessibility, Wi-Fi, account creation). Skip Apple ID sign-in
-    during setup; it can be added later. Create the local account.
-    Stop if: Setup Assistant loops or the desktop never appears
-    after 30 minutes.
-16. Expected on the desktop: possibly low resolution or no graphics
-    acceleration, and an OCLP prompt offering root patches. That is
-    normal before patching, not a failure.
-17. Get OpenCore-Patcher.app onto Monterey first — it is not there
-    by default, and phase B staged it outside Monterey. In Finder
-    on Monterey, open the staged location recorded in the state
-    file — the external1TB volume, then its Applications folder,
-    on the space-phase route; the Catalina-External volume, then
-    its Applications folder, on the legacy route — and copy
-    OpenCore-Patcher.app from there into Monterey's Applications
-    folder (enter the admin password if Finder asks). That copy is
-    the pinned 2.5.1 app phase B installed and version-gated; do
-    not download a substitute. Stop if: the recorded staging
-    location does not show OpenCore-Patcher.app, or the copied app
-    names any version other than 2.5.1 — report it instead of
-    fetching another copy. Then open the copied
-    OpenCore-Patcher.app from Monterey's Applications folder,
-    choose Post-Install Root Patch, then Start Root Patching.
-    Enter the admin password.
-    Expected: patch log completes, offers reboot.
-    Stop if: patching errors or names a missing payload. Photograph
-    the log tail and report it; do not run macOS updates to fix it.
-18. Reboot. If needed, hold Option, pick EFI Boot, then Monterey.
-    Expected: normal resolution, smooth window movement, Wi-Fi and
-    sound present.
-19. Get MontereyMigration.app onto Monterey the same way — it is
-    not there by default. In Finder on Monterey, open the
-    Catalina-External volume, then its Applications folder, and
-    copy MontereyMigration.app from there into Monterey's
-    Applications folder; if it is not in that Applications folder,
-    copy it from the folder on Catalina from which it was opened
-    for phases A and B (for example Downloads on the Catalina user
-    account, reached through the Catalina-External volume in
-    Finder). Stop if: neither location shows MontereyMigration.app
-    — report it instead of downloading a substitute. Then open the
-    copied MontereyMigration.app on Monterey (right-click, then
-    Open, if Gatekeeper asks) and choose D at the menu to run
-    Phase-D-Verify.command. Expected: PASS lines with WARN lines
-    for RAM and SIP, one MANUAL sleep-wake check.
-    Stop condition for the migration as a whole: any FAIL line.
-    Catalina stays the fallback; report the FAIL lines exactly.
+## Stop conditions, any screen
 
-## C6. After a phase D pass
-
-- Default boot stays as it is until a separate ruling: Option-boot
-  and pick EFI Boot, then Monterey, each time. Making OpenCore the
-  default (blessing the EFI) is a separate decision, not part of
-  this package.
-- Never accept a macOS update without budgeting the root-patch
-  reapply and a full 12 GB download. After any update, repeat
-  step 17 and phase D.
-- Keep the USB installer media until Monterey has survived one
-  week of real use.
-- After a phase D pass, the staging work dir and both staged apps
-  may be deleted from their recorded staging paths to reclaim
-  about 27 GB on external1TB (space-phase route) or on the
-  Catalina container (legacy route). Keep them until then; a
-  root-patch reapply needs OpenCore-Patcher.app, and the copy in
-  Monterey's Applications folder from step 17 is the one to keep.
+- A target or picker entry you cannot match to Macintosh HD
+  (internal Catalina), EFI Boot (external OpenCore), Install
+  macOS Monterey (USB), or Monterey (external APFS volume):
+  stop, photograph or transcribe the exact entries, report.
+- Any prompt to initialize, erase, or format external1TB, Ubuntu,
+  or the internal disk: decline, stop, report.
+- Repeated reboot to Catalina without reaching the installer:
+  stop after the second occurrence and report; do not keep
+  retrying boot entries at random.
+- Rollback at any point: Option-boot Macintosh HD. Catalina is
+  untouched. Monterey deletion and OpenCore EFI removal are
+  command-line procedures in README.md, owner-ruled, never
+  improvised from installer screens.

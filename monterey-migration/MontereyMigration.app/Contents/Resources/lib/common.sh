@@ -1,12 +1,12 @@
-# common.sh — shared gates for MontereyMigration phases S/A/B/D (0.2.0).
+# common.sh — shared gates for MontereyMigration phases S/A/B/E/D (0.2.1).
 # Bash 3.2 compatible (stock macOS). Sourced, never executed directly.
 # Test hooks (off-machine gate tests only): MONTEREY_TEST_MODEL,
 # MONTEREY_TEST_OS_VERSION, MONTEREY_TEST_OS_BUILD,
 # MONTEREY_TEST_RAM_GB, MONTEREY_TEST_AC (yes/no),
-# MONTEREY_TEST_FREE_GB, MONTEREY_TEST_BACKUP_AGE_DAYS (integer or
-# "none"), MONTEREY_TEST_CONTAINER, MONTEREY_TEST_BOOT_WHOLE,
+# MONTEREY_TEST_CONTAINER, MONTEREY_TEST_BOOT_WHOLE,
 # MONTEREY_TEST_DISPLAY, MONTEREY_TEST_WIFI, MONTEREY_TEST_BLUETOOTH,
-# MONTEREY_TEST_AUDIO, MONTEREY_TEST_CSR, and the path redirects
+# MONTEREY_TEST_AUDIO, MONTEREY_TEST_CSR, MONTEREY_TEST_OCLP_SYS_APP,
+# MONTEREY_TEST_HELPER, and the path redirects
 # MONTEREY_STATE_DIR, MONTEREY_WORK_DIR, MONTEREY_INSTALLER_APP,
 # MONTEREY_OCLP_APP, MONTEREY_JAVADISTRO_APP, MONTEREY_VOLUMES_DIR,
 # MONTEREY_TARGET_MOUNT, MONTEREY_EXTERNAL_MOUNT. Every one of those
@@ -27,16 +27,16 @@ fi
 if [ "$MM_TEST_MODE" != 1 ]; then
   unset MONTEREY_TEST_MODEL MONTEREY_TEST_OS_VERSION \
     MONTEREY_TEST_OS_BUILD MONTEREY_TEST_RAM_GB MONTEREY_TEST_AC \
-    MONTEREY_TEST_FREE_GB MONTEREY_TEST_BACKUP_AGE_DAYS \
     MONTEREY_TEST_CONTAINER MONTEREY_TEST_BOOT_WHOLE \
     MONTEREY_TEST_DISPLAY MONTEREY_TEST_WIFI MONTEREY_TEST_BLUETOOTH \
-    MONTEREY_TEST_AUDIO MONTEREY_TEST_CSR MONTEREY_STATE_DIR \
+    MONTEREY_TEST_AUDIO MONTEREY_TEST_CSR MONTEREY_TEST_OCLP_SYS_APP \
+    MONTEREY_TEST_HELPER MONTEREY_STATE_DIR \
     MONTEREY_WORK_DIR MONTEREY_INSTALLER_APP MONTEREY_OCLP_APP \
     MONTEREY_JAVADISTRO_APP MONTEREY_VOLUMES_DIR \
     MONTEREY_TARGET_MOUNT MONTEREY_EXTERNAL_MOUNT
 fi
 
-MM_VERSION="0.2.0"
+MM_VERSION="0.2.1"
 EXPECTED_MODEL="MacBookAir5,2"
 TARGET_OS="12.7.6"
 TARGET_BUILD="21H1320"
@@ -65,10 +65,9 @@ INSTALLER_APP_VERSION="17.7.61"
 # staging gate reserves downloads still missing plus both app
 # expansions plus a 5 GB margin on the actual staging filesystem
 # before ARM, so no phase starts writing about 25 GB onto a volume
-# that cannot hold it. On the space route the staging filesystem is
-# external1TB, never the Catalina container (12 GB free on the rig);
-# on the legacy route it is the Catalina container, whose 60 GB
-# floor already exceeds this budget. See mm_staging_plan in
+# that cannot hold it. The staging filesystem is external1TB, never
+# the internal Catalina container (about 12.7 GB not allocated on
+# the rig) and never the Monterey volume. See mm_staging_plan in
 # lib/space.sh.
 STAGE_DOWNLOAD_BYTES=$(( OCLP_SIZE + INSTALLER_SIZE ))
 STAGE_INSTALLER_APP_BYTES=13000000000
@@ -130,24 +129,87 @@ inv_ac() { # prints yes/no
   if [ -n "${MONTEREY_TEST_AC:-}" ]; then echo "$MONTEREY_TEST_AC";
   elif pmset -g batt 2>/dev/null | grep -q "AC Power"; then echo yes; else echo no; fi
 }
-inv_free_gb() { # free GB on the boot volume container (target container)
-  if [ -n "${MONTEREY_TEST_FREE_GB:-}" ]; then echo "$MONTEREY_TEST_FREE_GB";
-  else
-    _kb=$(df -k / 2>/dev/null | tail -1 | awk '{print $4}')
-    case "$_kb" in ''|*[!0-9]*) echo 0; return ;; esac
-    echo $(( _kb / 1048576 ))
-  fi
+# Time Machine inventory, read live from tmutil on this Catalina
+# system: destinationinfo (name, mount point, ID per destination)
+# and latestbackup. Sets TM_DEST_COUNT, TM_DEST_LINE (one
+# "name at mount (ID ...)" per destination, semicolon-joined),
+# TM_LATEST (path or empty), BACKUP_AGE (whole days or "none"),
+# TM_ON_SURGERY_DISK (1 when any destination name or mount is
+# external1TB or Ubuntu — both live on the external physical
+# disk phase S repartitions), and BACKUP_OK (1 only when a
+# destination exists off that disk, a latest backup is visible
+# to this system, and it is within the age limit). A backup on
+# the surgery disk itself never passes the gate, however recent:
+# it shares the disk being resized. Nothing here claims a
+# visible backup covers this Catalina system; a destination can
+# hold backups of other systems, and a backup made under
+# another system may not be visible here at all.
+mm_days_from_civil() { # $1 YYYY-MM-DD -> days since 1970-01-01
+  printf '%s' "$1" | awk -F- '{
+    y = $1; m = $2; d = $3
+    if (m <= 2) { y -= 1; m += 12 }
+    era = int(y / 400)
+    yoe = y - era * 400
+    doy = int((153 * (m - 3) + 2) / 5) + d - 1
+    doe = yoe * 365 + int(yoe / 4) - int(yoe / 100) + doy
+    print era * 146097 + doe - 719468 }'
 }
-inv_backup_age() { # prints integer days or "none"
-  if [ -n "${MONTEREY_TEST_BACKUP_AGE_DAYS:-}" ]; then echo "$MONTEREY_TEST_BACKUP_AGE_DAYS"; return; fi
-  _last=$(tmutil latestbackup 2>/dev/null || echo "")
-  if [ -z "$_last" ]; then echo none; return; fi
-  _d=$(printf '%s' "$_last" | grep -o '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]' | tail -1)
-  if [ -z "$_d" ]; then echo none; return; fi
-  _then=$(date -j -f "%Y-%m-%d" "$_d" +%s 2>/dev/null || echo "")
-  if [ -z "$_then" ]; then echo none; return; fi
-  _now=$(date +%s)
-  echo $(( (_now - _then) / 86400 ))
+mm_backup_inventory() {
+  TM_DEST_COUNT=0; TM_DEST_LINE=""; TM_LATEST=""; TM_ON_SURGERY_DISK=0
+  BACKUP_AGE="none"; BACKUP_OK=0
+  _dest=$(tmutil destinationinfo 2>/dev/null) || _dest=""
+  if [ -n "$_dest" ]; then
+    _parsed=$(printf '%s\n' "$_dest" | awk '
+      function flush() {
+        if (name != "") print name "|" mount "|" id
+        name = ""; mount = ""; id = "" }
+      /^=+[[:space:]]*$/ { flush(); next }
+      /^Name[[:space:]]*:/ { sub(/^[^:]*:[[:space:]]*/, ""); name = $0; next }
+      /^Mount Point[[:space:]]*:/ { sub(/^[^:]*:[[:space:]]*/, ""); mount = $0; next }
+      /^ID[[:space:]]*:/ { sub(/^[^:]*:[[:space:]]*/, ""); id = $0; next }
+      END { flush() }')
+    while IFS='|' read -r _n _m _id; do
+      [ -n "$_n" ] || continue
+      TM_DEST_COUNT=$(( TM_DEST_COUNT + 1 ))
+      [ -n "$TM_DEST_LINE" ] && TM_DEST_LINE="$TM_DEST_LINE; "
+      TM_DEST_LINE="${TM_DEST_LINE}${_n} at ${_m:-unknown mount} (ID ${_id:-unknown})"
+      # Surgery-disk detection: external1TB and Ubuntu are the
+      # two CoreStorage stacks on the external physical disk
+      # phase S shrinks/repartitions. A destination named for or
+      # mounted at either shares that disk.
+      case "$_n" in external1TB|Ubuntu) TM_ON_SURGERY_DISK=1 ;; esac
+      case "$_m" in
+        /Volumes/external1TB|/Volumes/external1TB/*|*/external1TB|\
+        /Volumes/Ubuntu|/Volumes/Ubuntu/*|*/Ubuntu)
+          TM_ON_SURGERY_DISK=1 ;;
+      esac
+    done <<MMEOF
+$_parsed
+MMEOF
+  fi
+  TM_LATEST=$(tmutil latestbackup 2>/dev/null) || TM_LATEST=""
+  TM_LATEST=$(printf '%s' "$TM_LATEST" | awk 'NF { print; exit }')
+  if [ -n "$TM_LATEST" ]; then
+    _d=$(printf '%s' "$TM_LATEST" | grep -o '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]' | tail -1)
+    if [ -n "$_d" ]; then
+      _then=$(mm_days_from_civil "$_d")
+      _today=$(mm_days_from_civil "$(date +%Y-%m-%d)")
+      case "$_then" in ''|*[!0-9-]*) : ;; *)
+        case "$_today" in ''|*[!0-9-]*) : ;; *)
+          BACKUP_AGE=$(( _today - _then ))
+          [ "$BACKUP_AGE" -lt 0 ] && BACKUP_AGE=0 ;;
+        esac ;;
+      esac
+    fi
+  fi
+  case "$TM_LATEST" in
+    */external1TB/*|*/Ubuntu/*) TM_ON_SURGERY_DISK=1 ;;
+  esac
+  if [ "$TM_DEST_COUNT" -ge 1 ] && [ "$TM_ON_SURGERY_DISK" != 1 ] && \
+     [ "$BACKUP_AGE" != "none" ] && \
+     [ "$BACKUP_AGE" -le "$BACKUP_MAX_AGE_DAYS" ]; then
+    BACKUP_OK=1
+  fi
 }
 inv_container() {
   if [ -n "${MONTEREY_TEST_CONTAINER:-}" ]; then echo "$MONTEREY_TEST_CONTAINER"; return; fi
@@ -162,12 +224,15 @@ inv_boot_whole() {
 
 # Basic gates shared by phases S, A, and B: exact model, Catalina
 # 10.15.x start, AC, RAM report (warn under 8 GB; this rig has 4 GB
-# — never a hard stop). Sets MODEL OS_VER RAM_GB BACKUP_AGE
-# CONTAINER BOOT_WHOLE and the legacy FREE_GB.
+# — never a hard stop). Sets MODEL OS_VER RAM_GB CONTAINER
+# BOOT_WHOLE. CONTAINER is the internal Catalina boot container
+# from diskutil info /; BOOT_WHOLE is its synthesized container
+# disk, not a physical disk. Physical-disk identity comes from
+# the layout inventory in lib/space.sh.
 mm_gates_basic() {
   MODEL=$(inv_model); OS_VER=$(inv_os); RAM_GB=$(inv_ram_gb)
-  FREE_GB=$(inv_free_gb); BACKUP_AGE=$(inv_backup_age)
   CONTAINER=$(inv_container); BOOT_WHOLE=$(inv_boot_whole)
+  BACKUP_AGE="none"; BACKUP_OK=0; TM_DEST_COUNT=0; TM_DEST_LINE=""; TM_LATEST=""; TM_ON_SURGERY_DISK=0
   echo "Model: $MODEL | RAM: ${RAM_GB} GB | Current OS: $OS_VER (build $(inv_build))"
   [ "$MODEL" = "$EXPECTED_MODEL" ] || mm_fail "Model is $MODEL; this package is built only for $EXPECTED_MODEL (MacBook Air 13-inch, Mid 2012). Nothing was changed."
   echo "Gate model: PASS"
@@ -182,37 +247,43 @@ mm_gates_basic() {
   fi
   [ "$(inv_ac)" = "yes" ] || mm_fail "Not on AC power. Connect the power adapter and re-run. Nothing was changed."
   echo "Gate AC: PASS"
-  [ -n "$CONTAINER" ] || mm_fail "Cannot identify the APFS container of the Catalina boot volume. Refusing to guess where the Monterey volume would go. Nothing was changed."
+  [ -n "$CONTAINER" ] || mm_fail "Cannot identify the APFS container of the Catalina boot volume. Refusing to guess. Nothing was changed."
   [ -n "$BOOT_WHOLE" ] || mm_fail "Cannot identify the boot disk. Refusing to guess which disk is internal. Nothing was changed."
 }
 
-# Backup recency gate line. "none" means no backup is visible to
-# this Catalina system through tmutil; it does not prove no backup
-# exists on another volume or system, and no earlier backup is
-# claimed to cover the current Catalina system.
+# Backup gate line. Reads tmutil live and reports the actual
+# destination name and mount plus the latest backup visible to
+# this Catalina system and its age, or that none is visible. A
+# destination on external1TB or Ubuntu — the external physical
+# disk phase S repartitions — warns and requires OVERRIDE
+# however recent the backup: it shares the surgery disk. A
+# visible backup is never claimed to cover this Catalina system,
+# and none visible does not prove none exists elsewhere.
 mm_gate_backup() {
-  if [ "$BACKUP_AGE" = "none" ]; then
-    echo "Gate backup: WARN — no Time Machine backup is visible to this Catalina system (tmutil found none). That does not prove no backup exists elsewhere, and no earlier backup is claimed to cover the current Catalina system. ARM will require a typed OVERRIDE."
-  elif [ "$BACKUP_AGE" -gt "$BACKUP_MAX_AGE_DAYS" ] 2>/dev/null; then
-    echo "Gate backup: WARN — latest backup visible to this system is ${BACKUP_AGE} days old (limit ${BACKUP_MAX_AGE_DAYS}). ARM will require a typed OVERRIDE."
+  mm_backup_inventory
+  if [ "$TM_ON_SURGERY_DISK" = 1 ]; then
+    echo "Gate backup: WARN — Time Machine destination visible to this Catalina system: $TM_DEST_LINE. Latest backup visible to this system: ${TM_LATEST:-none} (age: ${BACKUP_AGE}). That destination is on external1TB/Ubuntu, the external physical disk phase S shrinks and repartitions: the backup shares the disk being resized and does not protect against surgery-disk failure, however recent it is. Coverage of this Catalina system is not claimed. ARM will require a typed OVERRIDE."
+  elif [ "$TM_DEST_COUNT" = 0 ]; then
+    echo "Gate backup: WARN — tmutil destinationinfo on this Catalina system shows no Time Machine destination, and latestbackup shows ${TM_LATEST:-none}. That does not prove no backup exists on another volume or system, and no backup is claimed to cover this Catalina system. ARM will require a typed OVERRIDE."
+  elif [ "$BACKUP_AGE" = "none" ]; then
+    echo "Gate backup: WARN — Time Machine destination visible to this Catalina system: $TM_DEST_LINE. tmutil latestbackup shows no backup visible to this system. That does not prove no backup exists elsewhere, and no earlier backup is claimed to cover this Catalina system. ARM will require a typed OVERRIDE."
+  elif [ "$BACKUP_OK" != 1 ]; then
+    echo "Gate backup: WARN — Time Machine destination visible to this Catalina system: $TM_DEST_LINE. Latest backup visible to this system: $TM_LATEST (${BACKUP_AGE} days old, limit ${BACKUP_MAX_AGE_DAYS}). It is not claimed to cover this Catalina system. ARM will require a typed OVERRIDE."
   else
-    echo "Gate backup: PASS (latest backup visible to this system is ${BACKUP_AGE} days old)"
+    echo "Gate backup: PASS (destination $TM_DEST_LINE; latest backup visible to this system $TM_LATEST, ${BACKUP_AGE} days old; coverage of this Catalina system is not claimed)"
   fi
 }
 
-# Gates for phases A and B: basic gates, layout inventory, target
-# free-space floor (Monterey container when provisioned; phase S
-# direction when not), staging plan and staging free-space gate on
-# the actual staging filesystem, backup recency. BOOT_WHOLE is the
-# boot volume's Part of Whole, which is the synthesized Catalina
-# container disk, not a physical disk; physical-disk identity comes
-# from the layout inventory (EXT_WHOLE, INTERNAL_WHOLE).
+# Gates for phases A and B: basic gates, layout inventory, then
+# the space gate (plain run-phase-S-first STOP before Monterey is
+# provisioned; full layout verification, Monterey-container floor,
+# and external1TB staging plan after it), then the backup gate.
 mm_gates_ab() {
   mm_gates_basic
   mm_layout_inventory
-  if [ "$LAYOUT_OK" = 1 ]; then mm_layout_print; fi
+  mm_layout_print
   mm_space_gate_ab
-  echo "Catalina container: $CONTAINER | target container: $TARGET_CONTAINER | boot container disk: $BOOT_WHOLE | backup age: $BACKUP_AGE"
+  echo "Internal Catalina container: $BOOT_CONTAINER | Monterey target container: $TARGET_CONTAINER | boot container disk: $BOOT_WHOLE"
   mm_staging_plan "$PHASE_LETTER"
   mm_gate_backup
 }
@@ -227,10 +298,12 @@ mm_arm() { # $1 = one-line plan summary
   # " ARM" or "ARM " is not ARM. The typed word must match exactly.
   IFS= read -r _ans || _ans=""
   if [ "$_ans" != "ARM" ]; then echo "Not armed. Exiting clean. Nothing was changed."; return 1; fi
-  if [ "$BACKUP_AGE" = "none" ] || { [ "$BACKUP_AGE" != "none" ] && [ "$BACKUP_AGE" -gt "$BACKUP_MAX_AGE_DAYS" ] 2>/dev/null; }; then
-    printf "Backup gate did not pass (age visible to this system: %s; none visible does not prove none exists, and no earlier backup is claimed to cover this Catalina system). Type OVERRIDE to proceed without a recent backup visible to this system: " "$BACKUP_AGE"
+  if [ "${BACKUP_OK:-0}" != 1 ]; then
+    _tm_same=""
+    [ "${TM_ON_SURGERY_DISK:-0}" = 1 ] && _tm_same=" The destination is on the external surgery disk (external1TB/Ubuntu) itself."
+    printf "Backup gate did not pass (destination visible to this system: %s; latest visible: %s; age: %s; none visible does not prove none exists, and no backup is claimed to cover this Catalina system).%s Type OVERRIDE to proceed without a recent off-surgery-disk backup visible to this system: " "${TM_DEST_LINE:-none}" "${TM_LATEST:-none}" "${BACKUP_AGE:-none}" "$_tm_same"
     IFS= read -r _ov || _ov=""
-    [ "$_ov" = "OVERRIDE" ] || mm_fail "No recent backup visible to this system and no OVERRIDE. Nothing was changed."
+    [ "$_ov" = "OVERRIDE" ] || mm_fail "Backup gate did not pass and no OVERRIDE was typed. Nothing was changed."
     echo "Backup OVERRIDE accepted and logged."
   fi
   return 0
@@ -267,5 +340,5 @@ mm_verify_installer_signature() { # $1 pkg path
   echo "Gate installer-signature: PASS (Apple signer present)"
 }
 
-# Space-phase layout inventory and target-space gate (0.2.0).
+# Rig-layout inventory, space gate, and staging plan (0.2.1).
 . "$RES/lib/space.sh"

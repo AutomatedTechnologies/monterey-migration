@@ -12,8 +12,8 @@ BASE = Path(__file__).resolve().parent.parent
 PKG = BASE / "monterey-migration"
 APP = PKG / "MontereyMigration.app"
 RES = APP / "Contents" / "Resources"
-ZIP = BASE / "MontereyMigration-0.2.0.zip"
-FIXED_DATE = (2026, 12, 20, 1, 37, 0)
+ZIP = BASE / "MontereyMigration-0.2.1.zip"
+FIXED_DATE = (2026, 12, 20, 2, 11, 0)
 
 for doc in ("README.md", "PIN.md", "PHASE-C.md"):
     shutil.copyfile(PKG / doc, RES / doc)

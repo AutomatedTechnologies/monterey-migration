@@ -35,7 +35,7 @@ if printf '%s' "$DISPLAY" | grep -qi "Intel HD Graphics 4000"; then
   if printf '%s' "$DISPLAY" | grep -qi "Metal"; then
     line PASS graphics "Intel HD Graphics 4000 with Metal reported — root patches active"
   else
-    line FAIL graphics "Intel HD Graphics 4000 present but no Metal reported — root patches missing or wiped; reapply from OpenCore-Patcher.app Post-Install Root Patch"
+    line FAIL graphics "Intel HD Graphics 4000 present but no Metal reported — root patches missing or wiped; reapply by running phase E (command line, no OCLP GUI)"
   fi
 else
   line FAIL graphics "Intel HD Graphics 4000 not reported by system_profiler"
@@ -48,7 +48,7 @@ echo "csrutil: ${CSR:-unavailable}"
 if printf '%s' "$CSR" | grep -qi "disabled\|custom"; then
   line WARN sip "lowered as designed for HD 4000 root patches (permanent flag, not a defect)"
 else
-  line FAIL sip "SIP reports fully enabled, which cannot hold HD 4000 root patches on Monterey — boot through OpenCore and reapply root patches"
+  line FAIL sip "SIP reports fully enabled, which cannot hold HD 4000 root patches on Monterey — boot through OpenCore and reapply root patches with phase E"
 fi
 
 WIFI="${MONTEREY_TEST_WIFI:-$(system_profiler SPAirPortDataType 2>/dev/null)}"
@@ -61,19 +61,21 @@ if printf '%s' "$BT" | grep -qi "Bluetooth"; then line PASS bluetooth "controlle
 
 AUDIO="${MONTEREY_TEST_AUDIO:-$(system_profiler SPAudioDataType 2>/dev/null)}"
 if printf '%s' "$AUDIO" | grep -qi "Built-in\|Internal Speakers\|Headphone"; then line PASS audio "built-in audio reported"
-elif [ -n "$AUDIO" ]; then line WARN audio "audio devices reported, built-in path unclear — play a sound and record the result"
+elif [ -n "$AUDIO" ]; then line WARN audio "audio devices reported, built-in path unclear — playback is not proven by this script (named manual exception if the owner checks it by ear)"
 else line FAIL audio "no audio devices reported"; fi
 
-# Sleep/wake cannot be proven by a read-only script.
-line MANUAL sleep-wake "close the lid for 60 seconds, open it, confirm wake to the login or desktop screen; record PASS or FAIL by hand"
+# Sleep/wake cannot be proven by a read-only script. This is a
+# named exception to the command-line-only standard: a physical
+# lid check, assigned explicitly, not a GUI step.
+line MANUAL sleep-wake "named CLI-only exception (physical check): close the lid for 60 seconds, open it, confirm wake to the login or desktop screen; record PASS or FAIL by hand"
 pmset -g 2>/dev/null | head -12 || true
 
 JAVADISTRO_APP="${MONTEREY_JAVADISTRO_APP:-/Applications/JavaDistro.app}"
 if [ -d "$JAVADISTRO_APP" ]; then
   JV=$(defaults read "$JAVADISTRO_APP/Contents/Info" CFBundleShortVersionString 2>/dev/null || echo unknown)
-  line PASS javadistro "present at $JAVADISTRO_APP (version $JV); open it once and confirm the catalogue loads"
+  line PASS javadistro "present at $JAVADISTRO_APP (version $JV); launch and catalogue load are not checked by this script (named manual exception if the owner checks them)"
 else
-  line WARN javadistro "not in /Applications on the Monterey volume — install from the catalogue after phase D, then confirm launch"
+  line WARN javadistro "not in /Applications on the Monterey volume — install from the catalogue after phase D (launch check is a named manual exception, not assigned here)"
 fi
 
 echo "Phase D summary: $PASS PASS, $FAIL FAIL, $WARN WARN, $MANUAL MANUAL"
@@ -83,4 +85,4 @@ if [ "$FAIL" -gt 0 ]; then
   exit 1
 fi
 echo "Phase D verdict: PASS with $WARN warning(s) and $MANUAL manual check(s) outstanding."
-echo "Rollback remains: reboot holding Option, pick Catalina-External or High Sierra. Monterey volume deletion and OpenCore EFI removal are documented in README.md."
+echo "Rollback remains: reboot holding Option, pick Macintosh HD (Catalina, internal disk). Monterey volume deletion and OpenCore EFI removal are documented in README.md."

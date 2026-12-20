@@ -1,127 +1,274 @@
-# space.sh — 0.2.0 space-phase layout inventory and target-space gate.
+# space.sh — 0.2.1 rig-layout inventory, space gate, staging plan.
 # Sourced by lib/common.sh. Bash 3.2 / BSD clean.
 #
-# Why a second container (deviation from the 0.1.0 same-container
-# design, stated plainly): on the rig the external GPT order is
-# EFI | external1TB (HFS+) | Catalina APFS container | Ubuntu
-# (CoreStorage) | Apple_Boot. The Catalina container was inserted
-# immediately after external1TB by the Catalina surgery. Shrinking
-# external1TB again frees space BEFORE the Catalina container, and
-# an APFS container grows only forward, into space after it — where
-# Ubuntu sits. The Catalina container therefore cannot grow into
-# the freed space. Phase S instead shrinks external1TB by a further
-# 100 GB and creates a NEW APFS container holding the Monterey
-# volume in the freed space, between external1TB and the Catalina
-# container. Same +100 GB, same rollback (boot Catalina; delete the
-# Monterey volume/container). The Catalina container partition,
-# Ubuntu, and the internal disk are not written by phase S.
+# Rig reality (inventory read back 2026-12-20 02:04 EST; 0.2.0
+# modelled a different disk and STOPped at the menu, nothing
+# changed): Catalina 10.15.8 boots from the INTERNAL disk. The
+# internal physical disk holds EFI plus one Apple_APFS partition
+# whose synthesized container (about 60.5 GB ceiling, about 12.7 GB
+# not allocated) holds Macintosh HD - Data, Preboot, Recovery, VM,
+# and Macintosh HD mounted at /. There is no external Catalina
+# volume and no APFS container on the external disk before phase S.
+# The external 1 TB physical disk holds, in on-disk order: EFI, an
+# Apple_CoreStorage partition named external1TB (about 949.9 GB),
+# an Apple_Boot partition (134.2 MB), an Apple_CoreStorage
+# partition named Ubuntu (about 49.9 GB), and a second Apple_Boot
+# partition (134.2 MB). Each CoreStorage partition is a physical
+# volume (PV) backing an encrypted, unlocked logical volume (LV)
+# exported as a virtual disk: Apple_HFS external1TB (about
+# 949.5 GB, mounted at /Volumes/external1TB) and Apple_HFS Ubuntu
+# (about 49.5 GB). The Apple_Boot partitions are the CoreStorage
+# booters belonging to those stacks; they are never written by
+# name, and diskutil may move the external1TB booter automatically
+# when its PV shrinks (see the resizePV/resizeStack text in
+# diskutil(8)), so read-back accounts for both booters by count,
+# size, and position instead of assuming one fixed slot.
 #
-# Staging (verifier D1 fix): on the space route the Catalina
-# container still has only its recorded 12 GB free, so phases A/B
-# must not stage there. Downloads, the expanded Monterey installer
-# app, and OpenCore-Patcher.app all stage on external1TB (work dir
+# Phase S therefore shrinks the external1TB LV and its PV together
+# by 100 GB and creates an APFS Monterey container/volume in the
+# freed gap between the external1TB PV and the Ubuntu PV, with the
+# single documented CoreStorage command
+#   diskutil coreStorage resizeStack <LV-UUID> <PV-UUID> <bytes>B APFS Monterey 0b
+# Plain diskutil resizeVolume on the LV is not used: the top-level
+# verb resizes a journaled HFS+ partition, and the CoreStorage
+# resizeVolume/resizeLV verb only frees space inside the logical
+# volume group; neither shrinks the PV partition or creates a
+# partition in the gap. resizeStack is documented to combine
+# resizePV and resizeLV in the correct sequence, adjust the HFS
+# filesystem, the partition below the PV, and the booter location,
+# and optionally create new partitions filling the freed gap.
+#
+# Identification is by substance, never by hardcoded BSD name:
+# diskutil list headers distinguish internal/external physical,
+# virtual (CoreStorage LV), and synthesized (APFS container)
+# disks, and partitions are read in on-disk order, which is not
+# slice-number order on this rig (the first Apple_Boot slice
+# number is higher than the Ubuntu slice number after it).
+# Virtual-disk blocks carry "Logical Volume on <PV>" plus the LV
+# UUID; diskutil coreStorage list must agree on LV UUID, PV UUID,
+# disk identifiers, names, sizes, and unlocked encryption;
+# diskutil apfs list must agree on the internal boot container,
+# its physical store on the internal disk, and the volume mounted
+# at /. Any disagreement is a layout STOP, not a guess.
+#
+# Staging: phases A and B run only after Monterey is provisioned,
+# and stage downloads and both apps on external1TB (work dir
 # MontereyMigrationWork, apps under its Applications folder,
-# installer -target the external1TB mount), gated on external1TB
-# free space before ARM. The Monterey volume itself is never a
-# staging area: it must reach phase C empty or near-empty. On the
-# legacy route (Monterey volume in, or to be added to, the Catalina
-# container at or above the 60 GB floor) staging stays in the home
-# work dir and /Applications, gated on Catalina container free
-# space against the same budget.
-#
-# Inventory seam: diskutil list + diskutil apfs list + diskutil info
-# on the external1TB mount, the Ubuntu partition, and any Monterey
-# volume. Off-machine tests stub diskutil on PATH with recorded
-# layouts; on the rig these are live reads. Identifiers are always
-# runtime-discovered, never hardcoded.
+# installer -target the external1TB mount), never on the internal
+# Catalina container with its about 12.7 GB free and never on the
+# Monterey volume, which phase C requires empty or near-empty.
+# The staging budget gate runs in the dry run before ARM.
 
 SPACE_SHRINK_GB=100
 SPACE_SHRINK_BYTES=100000000000
-# external1TB free-space floor before the shrink: the 100 GB shrink
-# plus a 50 GB margin, so external1TB keeps at least 50 GB free
-# after the shrink. A near-full HFS+ volume resizes badly and the
-# data volume must stay healthy; the margin is the guard.
 SPACE_EXT_MIN_FREE_GB=150
 SPACE_EXT_MIN_FREE_BYTES=150000000000
 EXTERNAL_VOLUME_NAME="external1TB"
 EXTERNAL_MOUNT="${MONTEREY_EXTERNAL_MOUNT:-/Volumes/external1TB}"
-CATALINA_VOLUME_NAME="Catalina-External"
+UBUNTU_VOLUME_NAME="Ubuntu"
+BOOT_VOLUME_NAME="Macintosh HD"
 
-mm_gb_of() { # bytes -> whole GB (decimal, as diskutil reports)
+mm_gb_of() {
   case "${1:-}" in ''|*[!0-9]*) echo 0 ;; *) echo $(( $1 / 1000000000 )) ;; esac
 }
 
-mm_bytes_in() { # $1 text like "849.9 GB (849900000000 Bytes) ..."
-  printf '%s' "$1" | awk -F'[()]' '{print $2}' | awk '{print $1}'
+mm_bytes_in() {
+  # Two real shapes: coreStorage list "949900000000 B (949.9 GB)"
+  # and diskutil info "949.5 GB (949500000000 Bytes)".
+  printf '%s' "$1" | awk '{
+    if ($1 ~ /^[0-9]+$/ && $2 == "B") { print $1; exit }
+    if (match($0, /\([0-9]+/)) { print substr($0, RSTART + 1, RLENGTH - 1); exit }
+    print "" }'
 }
 
-# Parse diskutil list into records: whole|kind|index|type|name|id
+mm_trim() {
+  printf '%s' "$1" | awk '{ sub(/^[[:space:]]+/, ""); sub(/[[:space:]]+$/, ""); print }'
+}
+
+mm_human_bytes() {
+  printf '%s %s' "$1" "$2" | awk '{
+    v = $1; gsub(/^[+*]/, "", v)
+    mult = 1
+    if ($2 == "KB") mult = 1000
+    else if ($2 == "MB") mult = 1000000
+    else if ($2 == "GB") mult = 1000000000
+    else if ($2 == "TB") mult = 1000000000000
+    printf "%.0f", v * mult }'
+}
+
+mm_within_bytes() {
+  case "$1" in ''|*[!0-9]*) return 1 ;; esac
+  case "$2" in ''|*[!0-9]*) return 1 ;; esac
+  _d=$(( $1 - $2 )); [ "$_d" -lt 0 ] && _d=$(( -_d ))
+  [ "$_d" -le "$3" ]
+}
+
+mm_classify_rest() {
+  CL_TYPE=""; CL_NAME=""
+  case "$1" in
+    "GUID_partition_scheme"*) CL_TYPE="GUID_partition_scheme"; CL_NAME=$(mm_trim "${1#GUID_partition_scheme}") ;;
+    "APFS Container Scheme"*) CL_TYPE="APFS Container Scheme"; CL_NAME=$(mm_trim "${1#APFS Container Scheme}") ;;
+    "APFS Volume "*) CL_TYPE="APFS Volume"; CL_NAME="${1#APFS Volume }" ;;
+    "APFS Snapshot "*) CL_TYPE="APFS Snapshot"; CL_NAME="${1#APFS Snapshot }" ;;
+    "Apple_CoreStorage "*) CL_TYPE="Apple_CoreStorage"; CL_NAME="${1#Apple_CoreStorage }" ;;
+    "Apple_APFS "*) CL_TYPE="Apple_APFS"; CL_NAME="${1#Apple_APFS }" ;;
+    "Apple_Boot "*) CL_TYPE="Apple_Boot"; CL_NAME="${1#Apple_Boot }" ;;
+    "Apple_HFS "*) CL_TYPE="Apple_HFS"; CL_NAME="${1#Apple_HFS }" ;;
+    "EFI"|"EFI "*) CL_TYPE="EFI"; CL_NAME=$(mm_trim "${1#EFI}") ;;
+    *) CL_TYPE="${1%% *}"; case "$1" in *" "*) CL_NAME="${1#* }" ;; esac ;;
+  esac
+}
+
 mm_list_records() {
   printf '%s\n' "$1" | awk '
     /^\/dev\/disk[0-9]+ \(/ {
       whole = $1; sub(/^\/dev\//, "", whole)
-      kind = $2; gsub(/[(),]/, "", kind); next }
+      loc = $2; gsub(/[(),:]/, "", loc)
+      form = $3; gsub(/[(),:]/, "", form)
+      if (loc == "synthesized") { form = "synthesized" }
+      else if (form != "physical" && form != "virtual") { form = "other" }
+      print "H|" whole "|" loc "|" form
+      lastid = ""; next }
+    /^[[:space:]]*#[[:space:]]*:/ { next }
     /^[[:space:]]*[0-9]+:/ {
-      idx = $1; sub(/:$/, "", idx); id = $NF; type = $2; name = ""
-      for (i = 3; i <= NF - 3; i++) name = name (i > 3 ? " " : "") $i
-      print whole "|" kind "|" idx "|" type "|" name "|" id }'
+      idx = $1; sub(/:$/, "", idx); id = $NF
+      sizeval = $(NF - 2); sizeunit = $(NF - 1); rest = ""
+      for (i = 2; i <= NF - 3; i++) rest = rest (i > 2 ? " " : "") $i
+      print "P|" whole "|" loc "|" form "|" idx "|" id "|" sizeval "|" sizeunit "|" rest
+      lastid = id; next }
+    {
+      line = $0; sub(/^[[:space:]]+/, "", line); sub(/[[:space:]]+$/, "", line)
+      if (line != "" && lastid != "") print "C|" whole "|" lastid "|" line }'
 }
 
-# Parse diskutil apfs list into records:
-#   CEILING|container|bytes  NOTALLOC|container|bytes
-#   PHYS|container|partition  VOLUME|container|volume-id|name
 mm_apfs_records() {
+  # Real diskutil apfs list shape (verified against published
+  # output): "+-- Container disk1 <uuid>", then indented fields,
+  # "+-< Physical Store disk0s2 <uuid>", "+-> Volume disk1s1
+  # <uuid>", then "Name:" / "Mount Point:" fields. Leading "|"
+  # tree bars appear on some lines and not others depending on
+  # position, so they are stripped before matching.
   printf '%s\n' "$1" | awk '
-    function bytes_of(line,   m) {
+    function bytes_of(line) {
       if (match(line, /[0-9]+ B/)) return substr(line, RSTART, RLENGTH - 2)
       return "" }
-    $2 == "Container" && $3 ~ /^disk[0-9]+$/ { container = $3; vol = ""; next }
-    /APFS Container Reference:/ { container = $NF; next }
-    /Size \(Capacity Ceiling\):/ { print "CEILING|" container "|" bytes_of($0); next }
-    /Capacity Not Allocated:/ { print "NOTALLOC|" container "|" bytes_of($0); next }
-    $2 == "Physical" && $3 == "Store" { print "PHYS|" container "|" $4; next }
-    $2 == "Volume" && $3 ~ /^disk[0-9]+s[0-9]+$/ { vol = $3; next }
-    /^[[:space:]]*Name:/ && vol != "" {
-      name = $0; sub(/^[^:]*:[[:space:]]*/, "", name)
-      sub(/ \(Case-insensitive\)$/, "", name)
-      sub(/ \(Case-sensitive\)$/, "", name)
-      print "VOLUME|" container "|" vol "|" name; vol = ""; next }'
+    function field_value(line) {
+      sub(/^[^:]*:[[:space:]]*/, "", line); return line }
+    {
+      line = $0
+      sub(/^[|[:space:]]+/, "", line)
+      n = split(line, w, /[[:space:]]+/)
+      if (w[1] == "+--" && w[2] == "Container" && w[3] ~ /^disk[0-9]+$/) {
+        container = w[3]; vol = ""; next }
+      if (line ~ /^APFS Container Reference:/) { container = w[4]; next }
+      if (line ~ /^Size \(Capacity Ceiling\):/) {
+        print "CEILING|" container "|" bytes_of(line); next }
+      if (line ~ /^Capacity Not Allocated:/) {
+        print "NOTALLOC|" container "|" bytes_of(line); next }
+      if ((w[1] == "+-<" || w[1] == "+->") && w[2] == "Physical" && w[3] == "Store") {
+        print "PHYS|" container "|" w[4]; next }
+      if (w[1] == "+->" && w[2] == "Snapshot") { vol = ""; next }
+      if (w[1] == "+->" && w[2] == "Volume" && w[3] ~ /^disk[0-9]+s[0-9]+$/) {
+        vol = w[3]; next }
+      if (line ~ /^Name:/ && vol != "") {
+        name = field_value(line)
+        sub(/ \(Case-insensitive\)$/, "", name)
+        sub(/ \(Case-sensitive\)$/, "", name)
+        print "VOLUME|" container "|" vol "|" name; next }
+      if (line ~ /^Mount Point:/ && vol != "") {
+        print "MOUNT|" container "|" vol "|" field_value(line); next }
+    }'
 }
 
-# Full layout inventory. Sets LAYOUT_* / EXT_* / UBUNTU_* / CAT_* /
-# MON_* globals. Never exits: LAYOUT_OK=1 only when every core fact
-# was read; otherwise LAYOUT_ERROR names the gap and the caller
-# decides (phase S STOPs; phases A/B fall back only when the layout
-# is not recognized at all, and STOP when it is recognized but
-# incomplete or ambiguous).
+mm_cs_records() {
+  printf '%s\n' "$1" | awk '
+    function isuuid(s) { return length(s) == 36 && s ~ /-/ }
+    {
+      line = $0
+      sub(/^[[:space:]|]+/, "", line)
+      n = split(line, w, /[[:space:]]+/)
+      if (w[1] == "+--" || w[1] == "+-<" || w[1] == "+->") {
+        if (w[2] == "Logical" && w[3] == "Volume" && w[4] == "Group" && isuuid(w[5])) {
+          lvg = w[5]; section = "LVG"; owner = lvg
+          print "CS|LVG|" lvg; next }
+        if (w[2] == "Physical" && w[3] == "Volume" && isuuid(w[4])) {
+          section = "PV"; owner = w[4]
+          print "CS|PV|" lvg "|" owner; next }
+        if (w[2] == "Logical" && w[3] == "Volume" && w[4] == "Family" && isuuid(w[5])) {
+          section = "LVF"; owner = lvg; next }
+        if (w[2] == "Logical" && w[3] == "Volume" && isuuid(w[4])) {
+          section = "LV"; owner = w[4]
+          print "CS|LV|" lvg "|" owner; next }
+        next }
+      if (section == "") next
+      ci = index(line, ":")
+      if (ci == 0) next
+      key = substr(line, 1, ci - 1)
+      value = substr(line, ci + 1)
+      sub(/^[[:space:]]+/, "", value); sub(/[[:space:]]+$/, "", value)
+      if (key == "Name" || key == "Status" || key == "Size" || \
+          key == "Free Space" || key == "Index" || key == "Disk" || \
+          key == "Size (Total)" || key == "LV Name" || \
+          key == "Volume Name" || key == "Encryption Status" || \
+          key == "Encryption Type" || key == "Content Hint")
+        print "CS|FIELD|" section "|" owner "|" key "|" value }'
+}
+
+mm_space_state_completed() {
+  [ -f "$STATE" ] && grep -q "SPACE_PHASE_COMPLETED" "$STATE" 2>/dev/null
+}
+mm_space_state_partial() {
+  [ -f "$STATE" ] && grep -q "SPACE_PHASE_PARTIAL" "$STATE" 2>/dev/null
+}
+
 mm_layout_inventory() {
   LAYOUT_OK=0; LAYOUT_RECOGNIZED=0; LAYOUT_ERROR=""
-  EXT_ID=""; EXT_WHOLE=""; EXT_INDEX=""; EXT_SIZE_BYTES=0; EXT_COUNT=0
-  EXT_FREE_BYTES=0; EXT_UUID=""; EXT_FS=""; EXT_LOCATION=""
-  UBUNTU_ID=""; UBUNTU_INDEX=""; UBUNTU_SIZE_BYTES=0; UBUNTU_COUNT=0
-  CAT_CONTAINER=""; CAT_PHYS_ID=""; CAT_PHYS_INDEX=""; CAT_COUNT=0
-  CAT_CONTAINER_SIZE_BYTES=0; CAT_FREE_BYTES=0; CAT_VOLUME_ID=""
+  INTERNAL_WHOLE=""; INTERNAL_SIG=""; INTERNAL_EFI_ID=""
+  BOOT_CONTAINER=""; BOOT_VOLUME_ID=""; BOOT_VOLUME_NAME_SEEN=""
+  BOOT_PHYS_ID=""; BOOT_CEILING_BYTES=0; BOOT_FREE_BYTES=0
+  EXT_WHOLE=""; EXT_EFI_ID=""; EXT_SEQUENCE=""
+  EXT_LV_ID=""; EXT_LV_UUID=""; EXT_LV_COUNT=0; EXT_LV_SIZE_BYTES=0
+  EXT_PV_ID=""; EXT_PV_UUID=""; EXT_PV_INDEX=""; EXT_PV_SIZE_BYTES=0
+  EXT_LVG_UUID=""; EXT_UUID=""; EXT_FS=""; EXT_LOCATION=""
+  EXT_FREE_BYTES=0; EXT_FREE_INFO_BYTES=0
+  UBUNTU_LV_ID=""; UBUNTU_LV_UUID=""; UBUNTU_LV_COUNT=0
+  UBUNTU_LV_SIZE_BYTES=0; UBUNTU_PV_ID=""; UBUNTU_PV_UUID=""
+  UBUNTU_PV_INDEX=""; UBUNTU_PV_SIZE_BYTES=0; UBUNTU_LVG_UUID=""
+  BOOTER_COUNT=0; BOOTER_SIG=""
   MON_COUNT=0; MON_VOLUME_ID=""; MON_CONTAINER=""; MON_PHYS_ID=""
-  MON_PHYS_INDEX=""; MON_CONTAINER_SIZE_BYTES=0; MON_FREE_BYTES=0
-  MON_ROUTE="none"; INTERNAL_WHOLE=""; INTERNAL_SIG=""
-  ORDER_LINE=""; EXT_PARTITIONS_LINE=""
+  MON_PHYS_INDEX=""; MON_CEILING_BYTES=0; MON_FREE_BYTES=0
+  MON_ROUTE="none"; ORDER_LINE=""; EXT_PARTITIONS_LINE=""
 
   _list=$(diskutil list 2>/dev/null) || _list=""
   _apfs=$(diskutil apfs list 2>/dev/null) || _apfs=""
+  _cs=$(diskutil coreStorage list 2>/dev/null) || _cs=""
   if [ -z "$_list" ]; then LAYOUT_ERROR="diskutil list returned nothing"; return; fi
 
-  # Partition records into indexed arrays (bash 3.2: no assoc arrays).
-  _np=0
-  while IFS='|' read -r _whole _kind _idx _type _name _id; do
-    [ -n "$_whole" ] || continue
-    P_WHOLE[$_np]="$_whole"; P_KIND[$_np]="$_kind"; P_IDX[$_np]="$_idx"
-    P_TYPE[$_np]="$_type"; P_NAME[$_np]="$_name"; P_ID[$_np]="$_id"
-    _np=$(( _np + 1 ))
+  _nh=0; _np=0
+  while IFS='|' read -r _tag _a _b _c _d _e _f _g _h; do
+    case "$_tag" in
+      H) H_WHOLE[$_nh]="$_a"; H_LOC[$_nh]="$_b"; H_FORM[$_nh]="$_c"
+         _nh=$(( _nh + 1 )) ;;
+      P) P_WHOLE[$_np]="$_a"; P_LOC[$_np]="$_b"; P_FORM[$_np]="$_c"
+         P_IDX[$_np]="$_d"; P_ID[$_np]="$_e"
+         P_SIZE_HUMAN[$_np]="$_f $_g"
+         P_SIZE_BYTES[$_np]=$(mm_human_bytes "$_f" "$_g")
+         mm_classify_rest "$_h"
+         P_TYPE[$_np]="$CL_TYPE"; P_NAME[$_np]="$CL_NAME"
+         P_CONT[$_np]=""
+         _np=$(( _np + 1 )) ;;
+      C) _i=0
+         while [ "$_i" -lt "$_np" ]; do
+           if [ "${P_WHOLE[$_i]}" = "$_a" ] && [ "${P_ID[$_i]}" = "$_b" ]; then
+             P_CONT[$_i]="${P_CONT[$_i]};$_c"
+           fi
+           _i=$(( _i + 1 ))
+         done ;;
+    esac
   done <<MMEOF
 $(mm_list_records "$_list")
 MMEOF
 
-  # APFS container records.
   _nc=0; _nv=0
   while IFS='|' read -r _tag _cont _a _b; do
     case "$_tag" in
@@ -142,295 +289,506 @@ MMEOF
         esac ;;
       VOLUME)
         V_CONT[$_nv]="$_cont"; V_ID[$_nv]="$_a"; V_NAME[$_nv]="$_b"
-        _nv=$(( _nv + 1 )) ;;
+        V_MOUNT[$_nv]=""; _nv=$(( _nv + 1 )) ;;
+      MOUNT)
+        _i=0
+        while [ "$_i" -lt "$_nv" ]; do
+          if [ "${V_CONT[$_i]}" = "$_cont" ] && [ "${V_ID[$_i]}" = "$_a" ]; then
+            V_MOUNT[$_i]="$_b"
+          fi
+          _i=$(( _i + 1 ))
+        done ;;
     esac
   done <<MMEOF
 $(mm_apfs_records "$_apfs")
 MMEOF
 
-  # Locate external1TB, internal disk, and the named APFS volumes.
-  _i=0
-  while [ "$_i" -lt "$_np" ]; do
-    if [ "${P_KIND[$_i]}" = "internal" ] && [ -z "$INTERNAL_WHOLE" ]; then
-      INTERNAL_WHOLE="${P_WHOLE[$_i]}"
-    fi
-    if [ "${P_KIND[$_i]}" = "internal" ]; then
-      INTERNAL_SIG="$INTERNAL_SIG ${P_IDX[$_i]}:${P_TYPE[$_i]}:${P_NAME[$_i]}:${P_ID[$_i]}"
-    fi
-    if [ "${P_TYPE[$_i]}" = "Apple_HFS" ] && [ "${P_NAME[$_i]}" = "$EXTERNAL_VOLUME_NAME" ]; then
-      EXT_COUNT=$(( EXT_COUNT + 1 ))
-      EXT_ID="${P_ID[$_i]}"; EXT_WHOLE="${P_WHOLE[$_i]}"; EXT_INDEX="${P_IDX[$_i]}"
-      LAYOUT_RECOGNIZED=1
-    fi
-    _i=$(( _i + 1 ))
-  done
-  if [ "$LAYOUT_RECOGNIZED" = 0 ]; then
-    LAYOUT_ERROR="no Apple_HFS partition named $EXTERNAL_VOLUME_NAME in diskutil list"
-    return
-  fi
-  if [ "$EXT_COUNT" != 1 ]; then
-    LAYOUT_ERROR="found $EXT_COUNT Apple_HFS partitions named $EXTERNAL_VOLUME_NAME, expected exactly 1"
-    return
-  fi
+  _ng=0; _npv=0; _nlv=0
+  while IFS='|' read -r _tag _a _b _c _d _e; do
+    case "$_tag" in
+      CS)
+        case "$_a" in
+          LVG) G_UUID[$_ng]="$_b"; G_NAME[$_ng]=""; G_ENC[$_ng]=""
+               _ng=$(( _ng + 1 )) ;;
+          PV) PV_LVG[$_npv]="$_b"; PV_UUID[$_npv]="$_c"
+              PV_DISK[$_npv]=""; PV_SIZE[$_npv]=0; _npv=$(( _npv + 1 )) ;;
+          LV) LV_LVG[$_nlv]="$_b"; LV_UUID[$_nlv]="$_c"
+              LV_DISK[$_nlv]=""; LV_SIZE[$_nlv]=0; LV_NAME[$_nlv]=""
+              LV_VOLNAME[$_nlv]=""; _nlv=$(( _nlv + 1 )) ;;
+          FIELD)
+            case "$_b:$_d" in
+              LVG:Name)
+                _i=0; while [ "$_i" -lt "$_ng" ]; do
+                  [ "${G_UUID[$_i]}" = "$_c" ] && G_NAME[$_i]="$_e"
+                  _i=$(( _i + 1 )); done ;;
+              LVF:"Encryption Status")
+                _i=0; while [ "$_i" -lt "$_ng" ]; do
+                  [ "${G_UUID[$_i]}" = "$_c" ] && G_ENC[$_i]="$_e"
+                  _i=$(( _i + 1 )); done ;;
+              PV:Disk|PV:Size)
+                _i=0; while [ "$_i" -lt "$_npv" ]; do
+                  if [ "${PV_UUID[$_i]}" = "$_c" ]; then
+                    if [ "$_d" = "Disk" ]; then PV_DISK[$_i]="$_e"
+                    else PV_SIZE[$_i]=$(mm_bytes_in "$_e"); fi
+                  fi
+                  _i=$(( _i + 1 )); done ;;
+              LV:Disk|LV:"Size (Total)"|LV:"LV Name"|LV:"Volume Name")
+                _i=0; while [ "$_i" -lt "$_nlv" ]; do
+                  if [ "${LV_UUID[$_i]}" = "$_c" ]; then
+                    case "$_d" in
+                      Disk) LV_DISK[$_i]="$_e" ;;
+                      "Size (Total)") LV_SIZE[$_i]=$(mm_bytes_in "$_e") ;;
+                      "LV Name") LV_NAME[$_i]="$_e" ;;
+                      "Volume Name") LV_VOLNAME[$_i]="$_e" ;;
+                    esac
+                  fi
+                  _i=$(( _i + 1 )); done ;;
+            esac ;;
+        esac ;;
+    esac
+  done <<MMEOF
+$(mm_cs_records "$_cs")
+MMEOF
 
   _i=0
   while [ "$_i" -lt "$_nv" ]; do
-    if [ "${V_NAME[$_i]}" = "$CATALINA_VOLUME_NAME" ]; then
-      CAT_COUNT=$(( CAT_COUNT + 1 ))
-      CAT_CONTAINER="${V_CONT[$_i]}"; CAT_VOLUME_ID="${V_ID[$_i]}"
-    fi
     if [ "${V_NAME[$_i]}" = "$TARGET_VOLUME" ]; then
       MON_COUNT=$(( MON_COUNT + 1 ))
-      MON_CONTAINER="${V_CONT[$_i]}"; MON_VOLUME_ID="${V_ID[$_i]}"
+      if [ "$MON_COUNT" = 1 ]; then
+        MON_CONTAINER="${V_CONT[$_i]}"; MON_VOLUME_ID="${V_ID[$_i]}"
+      fi
+    fi
+    if [ "${V_MOUNT[$_i]}" = "/" ]; then
+      BOOT_CONTAINER="${V_CONT[$_i]}"; BOOT_VOLUME_ID="${V_ID[$_i]}"
+      BOOT_VOLUME_NAME_SEEN="${V_NAME[$_i]}"
     fi
     _i=$(( _i + 1 ))
   done
+  if [ "$MON_COUNT" -gt 1 ]; then MON_ROUTE="ambiguous"; fi
 
-  # Container facts for the Catalina and Monterey containers.
   _i=0
   while [ "$_i" -lt "$_nc" ]; do
-    if [ "${C_ID[$_i]}" = "$CAT_CONTAINER" ] && [ -n "$CAT_CONTAINER" ]; then
-      CAT_CONTAINER_SIZE_BYTES="${C_CEIL[$_i]}"; CAT_FREE_BYTES="${C_FREE[$_i]}"
-      CAT_PHYS_ID="${C_PHYS[$_i]}"
+    if [ -n "$BOOT_CONTAINER" ] && [ "${C_ID[$_i]}" = "$BOOT_CONTAINER" ]; then
+      BOOT_CEILING_BYTES="${C_CEIL[$_i]}"; BOOT_FREE_BYTES="${C_FREE[$_i]}"
+      BOOT_PHYS_ID="${C_PHYS[$_i]}"
     fi
-    if [ "${C_ID[$_i]}" = "$MON_CONTAINER" ] && [ -n "$MON_CONTAINER" ]; then
-      MON_CONTAINER_SIZE_BYTES="${C_CEIL[$_i]}"; MON_FREE_BYTES="${C_FREE[$_i]}"
+    if [ -n "$MON_CONTAINER" ] && [ "${C_ID[$_i]}" = "$MON_CONTAINER" ]; then
+      MON_CEILING_BYTES="${C_CEIL[$_i]}"; MON_FREE_BYTES="${C_FREE[$_i]}"
       MON_PHYS_ID="${C_PHYS[$_i]}"
     fi
     _i=$(( _i + 1 ))
   done
-  case "$CAT_CONTAINER_SIZE_BYTES" in ''|*[!0-9]*) CAT_CONTAINER_SIZE_BYTES=0 ;; esac
-  case "$CAT_FREE_BYTES" in ''|*[!0-9]*) CAT_FREE_BYTES=0 ;; esac
-  case "$MON_CONTAINER_SIZE_BYTES" in ''|*[!0-9]*) MON_CONTAINER_SIZE_BYTES=0 ;; esac
+  case "$BOOT_CEILING_BYTES" in ''|*[!0-9]*) BOOT_CEILING_BYTES=0 ;; esac
+  case "$BOOT_FREE_BYTES" in ''|*[!0-9]*) BOOT_FREE_BYTES=0 ;; esac
+  case "$MON_CEILING_BYTES" in ''|*[!0-9]*) MON_CEILING_BYTES=0 ;; esac
   case "$MON_FREE_BYTES" in ''|*[!0-9]*) MON_FREE_BYTES=0 ;; esac
 
-  # Partitions on the external whole disk: Ubuntu, container
-  # physical stores, order line.
   _i=0
   while [ "$_i" -lt "$_np" ]; do
-    if [ "${P_WHOLE[$_i]}" = "$EXT_WHOLE" ]; then
-      EXT_PARTITIONS_LINE="$EXT_PARTITIONS_LINE ${P_IDX[$_i]}:${P_TYPE[$_i]}:${P_NAME[$_i]}:${P_ID[$_i]}"
-      if [ "${P_TYPE[$_i]}" = "Apple_CoreStorage" ] && [ "${P_NAME[$_i]}" = "Ubuntu" ]; then
-        UBUNTU_COUNT=$(( UBUNTU_COUNT + 1 ))
-        UBUNTU_ID="${P_ID[$_i]}"; UBUNTU_INDEX="${P_IDX[$_i]}"
-      fi
-      if [ -n "$CAT_PHYS_ID" ] && [ "${P_ID[$_i]}" = "$CAT_PHYS_ID" ]; then
-        CAT_PHYS_INDEX="${P_IDX[$_i]}"
-      fi
-      if [ -n "$MON_PHYS_ID" ] && [ "${P_ID[$_i]}" = "$MON_PHYS_ID" ]; then
-        MON_PHYS_INDEX="${P_IDX[$_i]}"
-      fi
+    if [ "${P_FORM[$_i]}" = "virtual" ]; then
+      case "${P_CONT[$_i]}" in
+        *";Logical Volume on "*)
+          _pv=$(printf '%s' "${P_CONT[$_i]}" | awk -F';' '{
+            for (j = 1; j <= NF; j++)
+              if ($j ~ /^Logical Volume on /) { sub(/^Logical Volume on /, "", $j); print $j; exit } }')
+          _lvuuid=$(printf '%s' "${P_CONT[$_i]}" | awk -F';' '{
+            for (j = 1; j <= NF; j++)
+              if (length($j) == 36 && $j ~ /-/) { print $j; exit } }')
+          _unlocked=0
+          case "${P_CONT[$_i]}" in *";Unlocked Encrypted"*) _unlocked=1 ;; esac
+          if [ "${P_NAME[$_i]}" = "$EXTERNAL_VOLUME_NAME" ]; then
+            EXT_LV_COUNT=$(( EXT_LV_COUNT + 1 ))
+            EXT_LV_ID="${P_ID[$_i]}"; EXT_PV_ID="$_pv"
+            EXT_LV_UUID="$_lvuuid"; EXT_LV_UNLOCKED=$_unlocked
+            EXT_LV_TYPE="${P_TYPE[$_i]}"
+          elif [ "${P_NAME[$_i]}" = "$UBUNTU_VOLUME_NAME" ]; then
+            UBUNTU_LV_COUNT=$(( UBUNTU_LV_COUNT + 1 ))
+            UBUNTU_LV_ID="${P_ID[$_i]}"; UBUNTU_PV_ID="$_pv"
+            UBUNTU_LV_UUID="$_lvuuid"; UBUNTU_LV_UNLOCKED=$_unlocked
+            UBUNTU_LV_TYPE="${P_TYPE[$_i]}"
+          fi ;;
+      esac
+    fi
+    _i=$(( _i + 1 ))
+  done
+  if [ "$EXT_LV_COUNT" != 1 ]; then
+    LAYOUT_ERROR="found $EXT_LV_COUNT CoreStorage logical volume(s) named $EXTERNAL_VOLUME_NAME in diskutil list, expected exactly 1 (a plain HFS partition of that name is not the recorded rig layout)"
+    return
+  fi
+  LAYOUT_RECOGNIZED=1
+  if [ "$UBUNTU_LV_COUNT" != 1 ]; then
+    LAYOUT_ERROR="found $UBUNTU_LV_COUNT CoreStorage logical volume(s) named $UBUNTU_VOLUME_NAME in diskutil list, expected exactly 1"
+    return
+  fi
+  if [ "${EXT_LV_TYPE:-}" != "Apple_HFS" ] || [ "${UBUNTU_LV_TYPE:-}" != "Apple_HFS" ]; then
+    LAYOUT_ERROR="logical volume types are ${EXT_LV_TYPE:-unknown} ($EXTERNAL_VOLUME_NAME) and ${UBUNTU_LV_TYPE:-unknown} ($UBUNTU_VOLUME_NAME), expected Apple_HFS for both"
+    return
+  fi
+  if [ "${EXT_LV_UNLOCKED:-0}" != 1 ] || [ "${UBUNTU_LV_UNLOCKED:-0}" != 1 ]; then
+    LAYOUT_ERROR="a CoreStorage logical volume does not report Unlocked Encrypted ($EXTERNAL_VOLUME_NAME unlocked=${EXT_LV_UNLOCKED:-0}, $UBUNTU_VOLUME_NAME unlocked=${UBUNTU_LV_UNLOCKED:-0}); refusing to plan surgery on a locked or unencrypted stack"
+    return
+  fi
+  if [ -z "$EXT_LV_UUID" ] || [ -z "$UBUNTU_LV_UUID" ]; then
+    LAYOUT_ERROR="a CoreStorage logical volume UUID is unreadable in diskutil list; the identity fingerprint would be incomplete"
+    return
+  fi
+
+  _ext_pv_slot=-1; _ub_pv_slot=-1; _i=0
+  while [ "$_i" -lt "$_np" ]; do
+    [ "${P_ID[$_i]}" = "$EXT_PV_ID" ] && _ext_pv_slot=$_i
+    [ "${P_ID[$_i]}" = "$UBUNTU_PV_ID" ] && _ub_pv_slot=$_i
+    _i=$(( _i + 1 ))
+  done
+  if [ "$_ext_pv_slot" -lt 0 ] || [ "$_ub_pv_slot" -lt 0 ]; then
+    LAYOUT_ERROR="a logical volume names a physical volume partition that diskutil list does not show ($EXTERNAL_VOLUME_NAME on ${EXT_PV_ID:-unknown}, $UBUNTU_VOLUME_NAME on ${UBUNTU_PV_ID:-unknown})"
+    return
+  fi
+  EXT_WHOLE="${P_WHOLE[$_ext_pv_slot]}"
+  EXT_PV_INDEX="${P_IDX[$_ext_pv_slot]}"
+  UBUNTU_PV_INDEX="${P_IDX[$_ub_pv_slot]}"
+  if [ "${P_WHOLE[$_ub_pv_slot]}" != "$EXT_WHOLE" ]; then
+    LAYOUT_ERROR="$UBUNTU_VOLUME_NAME physical volume ${UBUNTU_PV_ID} is on ${P_WHOLE[$_ub_pv_slot]}, not the external disk $EXT_WHOLE holding $EXTERNAL_VOLUME_NAME"
+    return
+  fi
+  if [ "${P_FORM[$_ext_pv_slot]}" != "physical" ] || [ "${P_LOC[$_ext_pv_slot]}" != "external" ]; then
+    LAYOUT_ERROR="$EXTERNAL_VOLUME_NAME physical volume $EXT_PV_ID is on a ${P_LOC[$_ext_pv_slot]} ${P_FORM[$_ext_pv_slot]} disk ($EXT_WHOLE), expected an external physical disk"
+    return
+  fi
+  if [ "${P_TYPE[$_ext_pv_slot]}" != "Apple_CoreStorage" ] || [ "${P_NAME[$_ext_pv_slot]}" != "$EXTERNAL_VOLUME_NAME" ]; then
+    LAYOUT_ERROR="$EXTERNAL_VOLUME_NAME physical volume $EXT_PV_ID is ${P_TYPE[$_ext_pv_slot]} named '${P_NAME[$_ext_pv_slot]}', expected Apple_CoreStorage named $EXTERNAL_VOLUME_NAME"
+    return
+  fi
+  if [ "${P_TYPE[$_ub_pv_slot]}" != "Apple_CoreStorage" ] || [ "${P_NAME[$_ub_pv_slot]}" != "$UBUNTU_VOLUME_NAME" ]; then
+    LAYOUT_ERROR="$UBUNTU_VOLUME_NAME physical volume $UBUNTU_PV_ID is ${P_TYPE[$_ub_pv_slot]} named '${P_NAME[$_ub_pv_slot]}', expected Apple_CoreStorage named $UBUNTU_VOLUME_NAME"
+    return
+  fi
+
+  _int_count=0; _i=0
+  while [ "$_i" -lt "$_nh" ]; do
+    if [ "${H_LOC[$_i]}" = "internal" ] && [ "${H_FORM[$_i]}" = "physical" ]; then
+      _int_count=$(( _int_count + 1 )); INTERNAL_WHOLE="${H_WHOLE[$_i]}"
+    fi
+    _i=$(( _i + 1 ))
+  done
+  if [ "$_int_count" != 1 ]; then
+    LAYOUT_ERROR="found $_int_count internal physical disk(s) in diskutil list, expected exactly 1"
+    return
+  fi
+  if [ "$EXT_WHOLE" = "$INTERNAL_WHOLE" ]; then
+    LAYOUT_ERROR="external data disk $EXT_WHOLE is also the internal disk; refusing"
+    return
+  fi
+  _int_seq=""; _i=0
+  while [ "$_i" -lt "$_np" ]; do
+    if [ "${P_WHOLE[$_i]}" = "$INTERNAL_WHOLE" ] && [ "${P_FORM[$_i]}" = "physical" ]; then
+      INTERNAL_SIG="$INTERNAL_SIG ${P_IDX[$_i]}:${P_TYPE[$_i]}:${P_NAME[$_i]}:${P_SIZE_HUMAN[$_i]}"
+      case "${P_TYPE[$_i]}" in
+        GUID_partition_scheme) : ;;
+        EFI) _int_seq="$_int_seq EFI"; INTERNAL_EFI_ID="${P_ID[$_i]}" ;;
+        Apple_APFS) _int_seq="$_int_seq APFS:${P_ID[$_i]}" ;;
+        *) _int_seq="$_int_seq OTHER:${P_TYPE[$_i]}:${P_NAME[$_i]}" ;;
+      esac
     fi
     _i=$(( _i + 1 ))
   done
 
-  # external1TB identity and free space from diskutil info on its
-  # mount. Exactly one info call per inventory: the phase S
-  # fingerprint re-verification is a second inventory.
+  if [ -z "$BOOT_CONTAINER" ] || [ -z "$BOOT_VOLUME_ID" ]; then
+    LAYOUT_ERROR="no APFS volume mounted at / is visible in diskutil apfs list; the Catalina boot container cannot be identified"
+    return
+  fi
+  if [ -n "${CONTAINER:-}" ] && [ "$CONTAINER" != "$BOOT_CONTAINER" ]; then
+    LAYOUT_ERROR="boot container mismatch: diskutil info / names container $CONTAINER, but the volume mounted at / ($BOOT_VOLUME_ID) is in container $BOOT_CONTAINER"
+    return
+  fi
+  if [ "$BOOT_VOLUME_NAME_SEEN" != "$BOOT_VOLUME_NAME" ]; then
+    LAYOUT_ERROR="volume mounted at / is named '$BOOT_VOLUME_NAME_SEEN', expected '$BOOT_VOLUME_NAME' (Catalina on the internal disk)"
+    return
+  fi
+  if [ "$_int_seq" != " EFI APFS:$BOOT_PHYS_ID" ]; then
+    LAYOUT_ERROR="internal disk $INTERNAL_WHOLE partition sequence is '${_int_seq# }', expected 'EFI APFS:$BOOT_PHYS_ID' (EFI plus the boot container physical store, nothing else)"
+    return
+  fi
+  _boot_ceil_gb=$(mm_gb_of "$BOOT_CEILING_BYTES")
+  if [ "$_boot_ceil_gb" -lt 50 ] || [ "$_boot_ceil_gb" -gt 70 ]; then
+    LAYOUT_ERROR="internal boot container $BOOT_CONTAINER ceiling is ${_boot_ceil_gb} GB ($BOOT_CEILING_BYTES bytes), outside the recorded about 60.5 GB class"
+    return
+  fi
+  _binfo=$(diskutil info / 2>/dev/null) || _binfo=""
+  if [ -z "$_binfo" ]; then
+    LAYOUT_ERROR="diskutil cannot read the boot volume /"
+    return
+  fi
+  if [ "$(info_field "$_binfo" "APFS Container")" != "$BOOT_CONTAINER" ] || \
+     [ "$(info_field "$_binfo" "Device Identifier")" != "$BOOT_VOLUME_ID" ] || \
+     [ "$(info_field "$_binfo" "Device Location")" != "Internal" ]; then
+    LAYOUT_ERROR="diskutil info / disagrees with the APFS inventory (container $(info_field "$_binfo" "APFS Container"), device $(info_field "$_binfo" "Device Identifier"), location $(info_field "$_binfo" "Device Location"); expected container $BOOT_CONTAINER, device $BOOT_VOLUME_ID, Internal)"
+    return
+  fi
+
+  _ext_cs_count=0; _ub_cs_count=0; _apfs_part_count=0; _apfs_part_id=""
+  _i=0
+  while [ "$_i" -lt "$_np" ]; do
+    if [ "${P_WHOLE[$_i]}" = "$EXT_WHOLE" ] && [ "${P_FORM[$_i]}" = "physical" ]; then
+      EXT_PARTITIONS_LINE="$EXT_PARTITIONS_LINE ${P_IDX[$_i]}:${P_TYPE[$_i]}:${P_NAME[$_i]}:${P_SIZE_HUMAN[$_i]}:${P_ID[$_i]}"
+      case "${P_TYPE[$_i]}" in
+        GUID_partition_scheme) : ;;
+        EFI) EXT_SEQUENCE="$EXT_SEQUENCE EFI"; EXT_EFI_ID="${P_ID[$_i]}" ;;
+        Apple_Boot)
+          EXT_SEQUENCE="$EXT_SEQUENCE BOOT"
+          BOOTER_COUNT=$(( BOOTER_COUNT + 1 ))
+          BOOTER_SIG="$BOOTER_SIG ${P_NAME[$_i]}:${P_SIZE_HUMAN[$_i]}" ;;
+        Apple_CoreStorage)
+          EXT_SEQUENCE="$EXT_SEQUENCE CS:${P_NAME[$_i]}"
+          [ "${P_NAME[$_i]}" = "$EXTERNAL_VOLUME_NAME" ] && _ext_cs_count=$(( _ext_cs_count + 1 ))
+          [ "${P_NAME[$_i]}" = "$UBUNTU_VOLUME_NAME" ] && _ub_cs_count=$(( _ub_cs_count + 1 )) ;;
+        Apple_APFS)
+          EXT_SEQUENCE="$EXT_SEQUENCE APFS"
+          _apfs_part_count=$(( _apfs_part_count + 1 ))
+          _apfs_part_id="${P_ID[$_i]}"; MON_PHYS_INDEX="${P_IDX[$_i]}" ;;
+        *) EXT_SEQUENCE="$EXT_SEQUENCE OTHER:${P_TYPE[$_i]}:${P_NAME[$_i]}" ;;
+      esac
+    fi
+    _i=$(( _i + 1 ))
+  done
+  EXT_SEQUENCE=$(mm_trim "$EXT_SEQUENCE")
+  if [ "$_ext_cs_count" != 1 ] || [ "$_ub_cs_count" != 1 ]; then
+    LAYOUT_ERROR="external disk $EXT_WHOLE holds $_ext_cs_count Apple_CoreStorage partition(s) named $EXTERNAL_VOLUME_NAME and $_ub_cs_count named $UBUNTU_VOLUME_NAME, expected exactly 1 each. Sequence seen: $EXT_SEQUENCE"
+    return
+  fi
+  _seq_kind=""
+  case "$EXT_SEQUENCE" in
+    "EFI CS:$EXTERNAL_VOLUME_NAME BOOT CS:$UBUNTU_VOLUME_NAME BOOT")
+      _seq_kind="pre" ;;
+    "EFI CS:$EXTERNAL_VOLUME_NAME APFS BOOT CS:$UBUNTU_VOLUME_NAME BOOT"|\
+    "EFI CS:$EXTERNAL_VOLUME_NAME BOOT APFS CS:$UBUNTU_VOLUME_NAME BOOT")
+      _seq_kind="post" ;;
+  esac
+
+  if [ "$MON_COUNT" = 1 ]; then
+    if [ "$MON_CONTAINER" = "$BOOT_CONTAINER" ]; then
+      MON_ROUTE="internal-container"
+    elif [ -n "$MON_PHYS_ID" ] && [ "$MON_PHYS_ID" = "$_apfs_part_id" ] && [ "$_apfs_part_count" = 1 ]; then
+      MON_ROUTE="own-container"
+    else
+      MON_ROUTE="ambiguous"
+    fi
+  elif [ "$MON_COUNT" = 0 ] && [ "$_apfs_part_count" -gt 0 ]; then
+    MON_ROUTE="ambiguous"
+  fi
+  ORDER_LINE="internal $INTERNAL_WHOLE: EFI -> boot container $BOOT_PHYS_ID/$BOOT_CONTAINER; external $EXT_WHOLE sequence: $EXT_SEQUENCE"
+  if [ -z "$_seq_kind" ]; then
+    LAYOUT_ERROR="external disk $EXT_WHOLE partition sequence is '$EXT_SEQUENCE', expected 'EFI CS:$EXTERNAL_VOLUME_NAME BOOT CS:$UBUNTU_VOLUME_NAME BOOT' before phase S or that sequence with one APFS Monterey partition between the $EXTERNAL_VOLUME_NAME and $UBUNTU_VOLUME_NAME physical volumes after it"
+    return
+  fi
+  if [ "$_seq_kind" = "post" ] && [ "$MON_ROUTE" != "own-container" ]; then
+    LAYOUT_ERROR="an APFS partition exists on external disk $EXT_WHOLE but the Monterey volume state is route $MON_ROUTE (count $MON_COUNT); refusing to call this provisioned or to shrink anything"
+    return
+  fi
+  if [ "$_seq_kind" = "pre" ] && [ "$MON_ROUTE" = "own-container" ]; then
+    LAYOUT_ERROR="Monterey volume claims an external container but no APFS partition exists on external disk $EXT_WHOLE; ambiguous"
+    return
+  fi
+
+  _ext_pv_slot_cs=-1; _ext_lv_slot_cs=-1; _ub_pv_slot_cs=-1; _ub_lv_slot_cs=-1
+  _i=0
+  while [ "$_i" -lt "$_npv" ]; do
+    [ "${PV_DISK[$_i]}" = "$EXT_PV_ID" ] && _ext_pv_slot_cs=$_i
+    [ "${PV_DISK[$_i]}" = "$UBUNTU_PV_ID" ] && _ub_pv_slot_cs=$_i
+    _i=$(( _i + 1 ))
+  done
+  _i=0
+  while [ "$_i" -lt "$_nlv" ]; do
+    [ "${LV_DISK[$_i]}" = "$EXT_LV_ID" ] && _ext_lv_slot_cs=$_i
+    [ "${LV_DISK[$_i]}" = "$UBUNTU_LV_ID" ] && _ub_lv_slot_cs=$_i
+    _i=$(( _i + 1 ))
+  done
+  if [ "$_ext_pv_slot_cs" -lt 0 ] || [ "$_ext_lv_slot_cs" -lt 0 ] || \
+     [ "$_ub_pv_slot_cs" -lt 0 ] || [ "$_ub_lv_slot_cs" -lt 0 ]; then
+    LAYOUT_ERROR="diskutil coreStorage list does not show both stacks (external1TB PV $EXT_PV_ID / LV $EXT_LV_ID, Ubuntu PV $UBUNTU_PV_ID / LV $UBUNTU_LV_ID)"
+    return
+  fi
+  EXT_PV_UUID="${PV_UUID[$_ext_pv_slot_cs]}"
+  EXT_LVG_UUID="${PV_LVG[$_ext_pv_slot_cs]}"
+  UBUNTU_PV_UUID="${PV_UUID[$_ub_pv_slot_cs]}"
+  UBUNTU_LVG_UUID="${PV_LVG[$_ub_pv_slot_cs]}"
+  if [ "${LV_LVG[$_ext_lv_slot_cs]}" != "$EXT_LVG_UUID" ] || \
+     [ "${LV_LVG[$_ub_lv_slot_cs]}" != "$UBUNTU_LVG_UUID" ] || \
+     [ "$EXT_LVG_UUID" = "$UBUNTU_LVG_UUID" ]; then
+    LAYOUT_ERROR="CoreStorage volume groups do not pair each physical volume with its own logical volume (external1TB LVG $EXT_LVG_UUID, Ubuntu LVG $UBUNTU_LVG_UUID)"
+    return
+  fi
+  if [ "${LV_UUID[$_ext_lv_slot_cs]}" != "$EXT_LV_UUID" ] || \
+     [ "${LV_UUID[$_ub_lv_slot_cs]}" != "$UBUNTU_LV_UUID" ]; then
+    LAYOUT_ERROR="CoreStorage logical volume UUIDs disagree between diskutil list and diskutil coreStorage list (external1TB ${LV_UUID[$_ext_lv_slot_cs]} vs $EXT_LV_UUID, Ubuntu ${LV_UUID[$_ub_lv_slot_cs]} vs $UBUNTU_LV_UUID)"
+    return
+  fi
+  _ext_pv_in_lvg=0; _ext_lv_in_lvg=0; _ub_pv_in_lvg=0; _ub_lv_in_lvg=0
+  _i=0
+  while [ "$_i" -lt "$_npv" ]; do
+    [ "${PV_LVG[$_i]}" = "$EXT_LVG_UUID" ] && _ext_pv_in_lvg=$(( _ext_pv_in_lvg + 1 ))
+    [ "${PV_LVG[$_i]}" = "$UBUNTU_LVG_UUID" ] && _ub_pv_in_lvg=$(( _ub_pv_in_lvg + 1 ))
+    _i=$(( _i + 1 ))
+  done
+  _i=0
+  while [ "$_i" -lt "$_nlv" ]; do
+    [ "${LV_LVG[$_i]}" = "$EXT_LVG_UUID" ] && _ext_lv_in_lvg=$(( _ext_lv_in_lvg + 1 ))
+    [ "${LV_LVG[$_i]}" = "$UBUNTU_LVG_UUID" ] && _ub_lv_in_lvg=$(( _ub_lv_in_lvg + 1 ))
+    _i=$(( _i + 1 ))
+  done
+  if [ "$_ext_pv_in_lvg" != 1 ] || [ "$_ext_lv_in_lvg" != 1 ] || \
+     [ "$_ub_pv_in_lvg" != 1 ] || [ "$_ub_lv_in_lvg" != 1 ]; then
+    LAYOUT_ERROR="a CoreStorage group is not a simple one-PV one-LV stack (external1TB $_ext_pv_in_lvg PV / $_ext_lv_in_lvg LV, Ubuntu $_ub_pv_in_lvg PV / $_ub_lv_in_lvg LV); refusing resizeStack on a complex stack"
+    return
+  fi
+  _ext_enc=""; _ub_enc=""; _i=0
+  while [ "$_i" -lt "$_ng" ]; do
+    [ "${G_UUID[$_i]}" = "$EXT_LVG_UUID" ] && _ext_enc="${G_ENC[$_i]}"
+    [ "${G_UUID[$_i]}" = "$UBUNTU_LVG_UUID" ] && _ub_enc="${G_ENC[$_i]}"
+    _i=$(( _i + 1 ))
+  done
+  if [ "$_ext_enc" != "Unlocked" ] || [ "$_ub_enc" != "Unlocked" ]; then
+    LAYOUT_ERROR="CoreStorage encryption status is '${_ext_enc:-unknown}' (external1TB) and '${_ub_enc:-unknown}' (Ubuntu), expected Unlocked for both"
+    return
+  fi
+  if [ "${LV_VOLNAME[$_ext_lv_slot_cs]}" != "$EXTERNAL_VOLUME_NAME" ] || \
+     [ "${LV_VOLNAME[$_ub_lv_slot_cs]}" != "$UBUNTU_VOLUME_NAME" ]; then
+    LAYOUT_ERROR="CoreStorage volume names are '${LV_VOLNAME[$_ext_lv_slot_cs]}' and '${LV_VOLNAME[$_ub_lv_slot_cs]}', expected $EXTERNAL_VOLUME_NAME and $UBUNTU_VOLUME_NAME"
+    return
+  fi
+
   if [ ! -d "$EXTERNAL_MOUNT" ]; then
     LAYOUT_ERROR="$EXTERNAL_VOLUME_NAME is not mounted at $EXTERNAL_MOUNT"
     return
   fi
   _einfo=$(diskutil info "$EXTERNAL_MOUNT" 2>/dev/null) || _einfo=""
-  if [ -z "$_einfo" ]; then
-    LAYOUT_ERROR="diskutil cannot read $EXTERNAL_MOUNT"
+  _epvinfo=$(diskutil info "$EXT_PV_ID" 2>/dev/null) || _epvinfo=""
+  _upvinfo=$(diskutil info "$UBUNTU_PV_ID" 2>/dev/null) || _upvinfo=""
+  _ulvinfo=$(diskutil info "$UBUNTU_LV_ID" 2>/dev/null) || _ulvinfo=""
+  if [ -z "$_einfo" ] || [ -z "$_epvinfo" ] || [ -z "$_upvinfo" ] || [ -z "$_ulvinfo" ]; then
+    LAYOUT_ERROR="diskutil info cannot read one of $EXTERNAL_MOUNT, $EXT_PV_ID, $UBUNTU_PV_ID, $UBUNTU_LV_ID"
     return
   fi
-  _eid=$(info_field "$_einfo" "Device Identifier")
-  _ewhole=$(info_field "$_einfo" "Part of Whole")
   EXT_LOCATION=$(info_field "$_einfo" "Device Location")
   EXT_FS=$(info_field "$_einfo" "File System Personality")
   EXT_UUID=$(info_field "$_einfo" "Volume UUID")
-  EXT_SIZE_BYTES=$(mm_bytes_in "$(info_field "$_einfo" "Disk Size")")
-  EXT_FREE_BYTES=$(mm_bytes_in "$(info_field "$_einfo" "Volume Free Space")")
-  case "$EXT_SIZE_BYTES" in ''|*[!0-9]*) EXT_SIZE_BYTES=0 ;; esac
-  case "$EXT_FREE_BYTES" in ''|*[!0-9]*) EXT_FREE_BYTES=0 ;; esac
-  if [ "$EXT_FREE_BYTES" = 0 ]; then
-    _kb=$(df -k "$EXTERNAL_MOUNT" 2>/dev/null | tail -1 | awk '{print $4}')
-    case "$_kb" in ''|*[!0-9]*) : ;; *) EXT_FREE_BYTES=$(( _kb * 1024 )) ;; esac
-  fi
-  if [ "$_eid" != "$EXT_ID" ] || [ "$_ewhole" != "$EXT_WHOLE" ]; then
-    LAYOUT_ERROR="$EXTERNAL_MOUNT reports ${_eid:-unknown} on ${_ewhole:-unknown}, but the partition table names $EXT_ID on $EXT_WHOLE"
+  EXT_LV_SIZE_BYTES=$(mm_bytes_in "$(info_field "$_einfo" "Disk Size")")
+  EXT_FREE_INFO_BYTES=$(mm_bytes_in "$(info_field "$_einfo" "Volume Free Space")")
+  EXT_PV_SIZE_BYTES=$(mm_bytes_in "$(info_field "$_epvinfo" "Disk Size")")
+  UBUNTU_PV_SIZE_BYTES=$(mm_bytes_in "$(info_field "$_upvinfo" "Disk Size")")
+  UBUNTU_LV_SIZE_BYTES=$(mm_bytes_in "$(info_field "$_ulvinfo" "Disk Size")")
+  case "$EXT_LV_SIZE_BYTES" in ''|*[!0-9]*) EXT_LV_SIZE_BYTES=0 ;; esac
+  case "$EXT_FREE_INFO_BYTES" in ''|*[!0-9]*) EXT_FREE_INFO_BYTES=0 ;; esac
+  case "$EXT_PV_SIZE_BYTES" in ''|*[!0-9]*) EXT_PV_SIZE_BYTES=0 ;; esac
+  case "$UBUNTU_PV_SIZE_BYTES" in ''|*[!0-9]*) UBUNTU_PV_SIZE_BYTES=0 ;; esac
+  case "$UBUNTU_LV_SIZE_BYTES" in ''|*[!0-9]*) UBUNTU_LV_SIZE_BYTES=0 ;; esac
+  if [ "$(info_field "$_einfo" "Device Identifier")" != "$EXT_LV_ID" ] || \
+     [ "$(info_field "$_einfo" "Volume Name")" != "$EXTERNAL_VOLUME_NAME" ]; then
+    LAYOUT_ERROR="$EXTERNAL_MOUNT reports device $(info_field "$_einfo" "Device Identifier") named '$(info_field "$_einfo" "Volume Name")', expected logical volume $EXT_LV_ID named $EXTERNAL_VOLUME_NAME"
     return
   fi
-
-  if [ -n "$UBUNTU_ID" ]; then
-    _uinfo=$(diskutil info "$UBUNTU_ID" 2>/dev/null) || _uinfo=""
-    UBUNTU_SIZE_BYTES=$(mm_bytes_in "$(info_field "$_uinfo" "Disk Size")")
-    case "$UBUNTU_SIZE_BYTES" in ''|*[!0-9]*) UBUNTU_SIZE_BYTES=0 ;; esac
-  fi
-
-  # Monterey route classification.
-  if [ "$MON_COUNT" = 1 ]; then
-    if [ -n "$MON_CONTAINER" ] && [ "$MON_CONTAINER" = "$CAT_CONTAINER" ]; then
-      MON_ROUTE="catalina-container"
-    elif [ -n "$MON_PHYS_ID" ] && [ -n "$MON_PHYS_INDEX" ]; then
-      MON_ROUTE="own-container"
-    else
-      MON_ROUTE="ambiguous"
-    fi
-  elif [ "$MON_COUNT" -gt 1 ]; then
-    MON_ROUTE="ambiguous"
-  fi
-
-  ORDER_LINE="external1TB $EXT_ID (index $EXT_INDEX)"
-  if [ "$MON_ROUTE" = "own-container" ]; then
-    ORDER_LINE="$ORDER_LINE -> Monterey container $MON_PHYS_ID/$MON_CONTAINER (index $MON_PHYS_INDEX)"
-  fi
-  ORDER_LINE="$ORDER_LINE -> Catalina container ${CAT_PHYS_ID:-unknown}/${CAT_CONTAINER:-unknown} (index ${CAT_PHYS_INDEX:-unknown}) -> Ubuntu ${UBUNTU_ID:-missing} (index ${UBUNTU_INDEX:-unknown})"
-
-  if [ "$UBUNTU_COUNT" != 1 ]; then
-    LAYOUT_ERROR="found $UBUNTU_COUNT Apple_CoreStorage partition(s) named Ubuntu on $EXT_WHOLE, expected exactly 1"
+  if [ "$(info_field "$_epvinfo" "Device Identifier")" != "$EXT_PV_ID" ] || \
+     [ "$(info_field "$_epvinfo" "Part of Whole")" != "$EXT_WHOLE" ] || \
+     [ "$(info_field "$_epvinfo" "Device Location")" != "External" ]; then
+    LAYOUT_ERROR="external1TB physical volume info disagrees (device $(info_field "$_epvinfo" "Device Identifier"), whole $(info_field "$_epvinfo" "Part of Whole"), location $(info_field "$_epvinfo" "Device Location"); expected $EXT_PV_ID on $EXT_WHOLE, External)"
     return
   fi
-  if [ "$CAT_COUNT" != 1 ]; then
-    LAYOUT_ERROR="found $CAT_COUNT APFS volumes named $CATALINA_VOLUME_NAME, expected exactly 1"
+  if [ "$(info_field "$_upvinfo" "Device Identifier")" != "$UBUNTU_PV_ID" ] || \
+     [ "$(info_field "$_upvinfo" "Part of Whole")" != "$EXT_WHOLE" ] || \
+     [ "$(info_field "$_upvinfo" "Device Location")" != "External" ] || \
+     [ "$(info_field "$_ulvinfo" "Device Identifier")" != "$UBUNTU_LV_ID" ]; then
+    LAYOUT_ERROR="Ubuntu stack info disagrees with the layout inventory (PV $UBUNTU_PV_ID on $EXT_WHOLE, LV $UBUNTU_LV_ID expected)"
     return
   fi
-  if [ -z "$CAT_CONTAINER" ] || [ -z "$CAT_PHYS_ID" ] || [ -z "$CAT_PHYS_INDEX" ]; then
-    LAYOUT_ERROR="Catalina APFS container for $CATALINA_VOLUME_NAME not identified on $EXT_WHOLE"
+  if [ "$EXT_LV_SIZE_BYTES" = 0 ] || [ "$EXT_PV_SIZE_BYTES" = 0 ] || \
+     [ "$UBUNTU_PV_SIZE_BYTES" = 0 ] || [ "$UBUNTU_LV_SIZE_BYTES" = 0 ]; then
+    LAYOUT_ERROR="a stack size is unreadable in bytes (external1TB LV $EXT_LV_SIZE_BYTES, PV $EXT_PV_SIZE_BYTES; Ubuntu LV $UBUNTU_LV_SIZE_BYTES, PV $UBUNTU_PV_SIZE_BYTES)"
     return
   fi
-  if [ "$EXT_SIZE_BYTES" = 0 ]; then
-    LAYOUT_ERROR="cannot read $EXTERNAL_VOLUME_NAME size in bytes"
+  if ! mm_within_bytes "${PV_SIZE[$_ext_pv_slot_cs]}" "$EXT_PV_SIZE_BYTES" 2000000000 || \
+     ! mm_within_bytes "${LV_SIZE[$_ext_lv_slot_cs]}" "$EXT_LV_SIZE_BYTES" 2000000000 || \
+     ! mm_within_bytes "${PV_SIZE[$_ub_pv_slot_cs]}" "$UBUNTU_PV_SIZE_BYTES" 2000000000 || \
+     ! mm_within_bytes "${LV_SIZE[$_ub_lv_slot_cs]}" "$UBUNTU_LV_SIZE_BYTES" 2000000000; then
+    LAYOUT_ERROR="CoreStorage stack sizes disagree with diskutil info sizes beyond rounding (external1TB PV ${PV_SIZE[$_ext_pv_slot_cs]} vs $EXT_PV_SIZE_BYTES, LV ${LV_SIZE[$_ext_lv_slot_cs]} vs $EXT_LV_SIZE_BYTES; Ubuntu PV ${PV_SIZE[$_ub_pv_slot_cs]} vs $UBUNTU_PV_SIZE_BYTES, LV ${LV_SIZE[$_ub_lv_slot_cs]} vs $UBUNTU_LV_SIZE_BYTES)"
     return
   fi
+  _dfkb=$(df -k "$EXTERNAL_MOUNT" 2>/dev/null | tail -1 | awk '{print $4}')
+  case "$_dfkb" in
+    ''|*[!0-9]*)
+      LAYOUT_ERROR="df cannot read free space on $EXTERNAL_MOUNT"
+      return ;;
+  esac
+  EXT_FREE_BYTES=$(( _dfkb * 1024 ))
   LAYOUT_OK=1
 }
 
 mm_layout_print() {
-  echo "Layout on external disk ${EXT_WHOLE:-unknown}, partitions in order:$EXT_PARTITIONS_LINE"
-  echo "Layout order: $ORDER_LINE"
-  echo "external1TB: $EXT_ID on $EXT_WHOLE, ${EXT_FS:-unknown}, $(mm_gb_of "$EXT_SIZE_BYTES") GB ($EXT_SIZE_BYTES bytes), $(mm_gb_of "$EXT_FREE_BYTES") GB free ($EXT_FREE_BYTES bytes), location ${EXT_LOCATION:-unknown}, UUID ${EXT_UUID:-unknown}"
-  echo "Catalina container: $CAT_CONTAINER (physical store $CAT_PHYS_ID), $(mm_gb_of "$CAT_CONTAINER_SIZE_BYTES") GB ceiling, $(mm_gb_of "$CAT_FREE_BYTES") GB free ($CAT_FREE_BYTES bytes), volume $CATALINA_VOLUME_NAME $CAT_VOLUME_ID"
-  echo "Ubuntu/CoreStorage: $UBUNTU_ID, $(mm_gb_of "$UBUNTU_SIZE_BYTES") GB ($UBUNTU_SIZE_BYTES bytes) — never touched"
+  echo "Internal disk ${INTERNAL_WHOLE:-unknown} (physical): EFI ${INTERNAL_EFI_ID:-unknown}, boot APFS container ${BOOT_CONTAINER:-unknown} (physical store ${BOOT_PHYS_ID:-unknown}), $(mm_gb_of "$BOOT_CEILING_BYTES") GB ceiling ($BOOT_CEILING_BYTES bytes), $(mm_gb_of "$BOOT_FREE_BYTES") GB not allocated ($BOOT_FREE_BYTES bytes), boot volume ${BOOT_VOLUME_NAME_SEEN:-unknown} ${BOOT_VOLUME_ID:-unknown} mounted at / — Catalina internal, never resized"
+  echo "External disk ${EXT_WHOLE:-unknown} (physical), partitions in on-disk order:${EXT_PARTITIONS_LINE:- unreadable}"
+  echo "Layout order: ${ORDER_LINE:-unreadable}"
+  echo "external1TB: logical volume ${EXT_LV_ID:-unknown} (UUID ${EXT_LV_UUID:-unknown}) on physical volume ${EXT_PV_ID:-unknown} (UUID ${EXT_PV_UUID:-unknown}, index ${EXT_PV_INDEX:-unknown}), ${EXT_FS:-unknown}, LV $(mm_gb_of "$EXT_LV_SIZE_BYTES") GB ($EXT_LV_SIZE_BYTES bytes), PV $(mm_gb_of "$EXT_PV_SIZE_BYTES") GB ($EXT_PV_SIZE_BYTES bytes), $(mm_gb_of "$EXT_FREE_BYTES") GB free by df ($EXT_FREE_BYTES bytes; diskutil info reports $EXT_FREE_INFO_BYTES bytes), location ${EXT_LOCATION:-unknown}, volume UUID ${EXT_UUID:-unknown}, mounted at $EXTERNAL_MOUNT"
+  echo "Ubuntu: logical volume ${UBUNTU_LV_ID:-unknown} (UUID ${UBUNTU_LV_UUID:-unknown}) on physical volume ${UBUNTU_PV_ID:-unknown} (UUID ${UBUNTU_PV_UUID:-unknown}, index ${UBUNTU_PV_INDEX:-unknown}), LV $(mm_gb_of "$UBUNTU_LV_SIZE_BYTES") GB ($UBUNTU_LV_SIZE_BYTES bytes), PV $(mm_gb_of "$UBUNTU_PV_SIZE_BYTES") GB ($UBUNTU_PV_SIZE_BYTES bytes) — never touched"
+  echo "Apple_Boot booter partitions: count $BOOTER_COUNT, sizes:${BOOTER_SIG:- none} — accounted, never written by name"
   if [ "$MON_COUNT" = 0 ]; then
     echo "Monterey volume: not provisioned"
   else
-    echo "Monterey volume: $MON_VOLUME_ID in container ${MON_CONTAINER:-unknown} (route $MON_ROUTE, count $MON_COUNT), container $(mm_gb_of "$MON_CONTAINER_SIZE_BYTES") GB, $(mm_gb_of "$MON_FREE_BYTES") GB free ($MON_FREE_BYTES bytes)"
+    echo "Monterey volume: ${MON_VOLUME_ID:-unknown} in container ${MON_CONTAINER:-unknown} (route $MON_ROUTE, count $MON_COUNT, physical store ${MON_PHYS_ID:-unknown} index ${MON_PHYS_INDEX:-unknown}), container $(mm_gb_of "$MON_CEILING_BYTES") GB ceiling, $(mm_gb_of "$MON_FREE_BYTES") GB free ($MON_FREE_BYTES bytes)"
   fi
-  echo "Internal disk: ${INTERNAL_WHOLE:-unknown} — never touched"
 }
 
-mm_space_state_completed() {
-  [ -f "$STATE" ] && grep -q "SPACE_PHASE_COMPLETED" "$STATE" 2>/dev/null
-}
-mm_space_state_partial() {
-  [ -f "$STATE" ] && grep -q "SPACE_PHASE_PARTIAL" "$STATE" 2>/dev/null
+mm_fingerprint() {
+  FINGERPRINT="$EXT_LV_ID|$EXT_LV_UUID|$EXT_PV_ID|$EXT_PV_UUID|$EXT_UUID|$EXT_LV_SIZE_BYTES|$EXT_PV_SIZE_BYTES|$EXT_WHOLE|$UBUNTU_LV_ID|$UBUNTU_LV_UUID|$UBUNTU_PV_ID|$UBUNTU_PV_UUID|$UBUNTU_LV_SIZE_BYTES|$UBUNTU_PV_SIZE_BYTES|$BOOT_CONTAINER|$BOOT_CEILING_BYTES|$INTERNAL_WHOLE|$INTERNAL_SIG|$BOOTER_COUNT|$BOOTER_SIG|$EXT_SEQUENCE"
 }
 
-# Exact adjacent order for a provisioned Monterey own-container:
-# external1TB -> Monterey container -> Catalina container -> Ubuntu.
-mm_monterey_order_ok() {
-  [ "$MON_ROUTE" = "own-container" ] && \
-    [ "$MON_PHYS_INDEX" = $(( EXT_INDEX + 1 )) ] && \
-    [ "$CAT_PHYS_INDEX" = $(( MON_PHYS_INDEX + 1 )) ] && \
-    [ "$UBUNTU_INDEX" = $(( CAT_PHYS_INDEX + 1 )) ]
+mm_monterey_position_ok() {
+  [ "$LAYOUT_OK" = 1 ] && [ "$MON_ROUTE" = "own-container" ] && [ "$MON_COUNT" = 1 ]
 }
 
-# Target-space gate for phases A and B. Sets TARGET_CONTAINER,
-# SPACE_ROUTE, and FREE_GB (free GB on the target container).
-# Floor reasoning is stated on every STOP. When the Monterey
-# container is provisioned the floor targets it; when it is not and
-# the Catalina container is below the floor, the STOP directs the
-# owner to phase S first. A Monterey volume already in the Catalina
-# container (legacy route) may proceed when that container meets
-# the floor.
 mm_space_gate_ab() {
-  BOOT_CONTAINER="$CONTAINER"
-  TARGET_CONTAINER="$CONTAINER"; SPACE_ROUTE="legacy"
-  if [ "$LAYOUT_RECOGNIZED" = 1 ] && [ "$LAYOUT_OK" = 0 ]; then
-    mm_fail "External disk layout is recognized but incomplete or ambiguous: $LAYOUT_ERROR. Order seen: $ORDER_LINE. Refusing to guess where Monterey space comes from. Nothing was changed."
+  TARGET_CONTAINER=""; SPACE_ROUTE="unprovisioned"; FREE_GB=0
+  if [ "$MON_COUNT" = 0 ]; then
+    mm_fail "Monterey is not provisioned yet. Run phase S first: at the MontereyMigration menu choose S (space: shrink external1TB by 100 GB and create the Monterey container), then re-run this phase. The internal Catalina container shows $(mm_gb_of "$BOOT_FREE_BYTES") GB not allocated against the ${MIN_FREE_GB} GB floor, and Monterey does not share that container. Nothing was changed."
   fi
-  if [ "$LAYOUT_OK" = 1 ]; then
-    # Boot-container identity: the layout's Catalina container must
-    # be the container this Catalina system booted from. A mismatch
-    # means the layout inventory is describing some other container
-    # than the boot container, and no target or staging decision may
-    # be taken from it.
-    [ "$CAT_CONTAINER" = "$BOOT_CONTAINER" ] || mm_fail "Boot container mismatch: this Catalina system booted from container $BOOT_CONTAINER, but the external layout names $CAT_CONTAINER as the container holding $CATALINA_VOLUME_NAME. Refusing to take target or staging decisions from a layout that does not describe the boot container. Nothing was changed."
-    echo "Gate boot-container: PASS (layout Catalina container $CAT_CONTAINER is the boot container)"
-    CONTAINER="$CAT_CONTAINER"
-    if [ "$MON_COUNT" -gt 1 ]; then
-      mm_fail "Found $MON_COUNT volumes named '$TARGET_VOLUME'. Ambiguous target — refusing to pick one. Nothing was changed."
-    fi
-    case "$MON_ROUTE" in
-      own-container)
-        mm_monterey_order_ok || mm_fail "Monterey container $MON_CONTAINER is provisioned but not in the recorded adjacent position external1TB -> Monterey container -> Catalina container -> Ubuntu. Order seen: $ORDER_LINE (indices external1TB $EXT_INDEX, Monterey container ${MON_PHYS_INDEX:-unknown}, Catalina container $CAT_PHYS_INDEX, Ubuntu $UBUNTU_INDEX). Refusing to reuse a Monterey container outside the recorded layout. Nothing was changed."
-        SPACE_ROUTE="space"; TARGET_CONTAINER="$MON_CONTAINER"
-        FREE_GB=$(mm_gb_of "$MON_FREE_BYTES")
-        echo "Space route: Monterey volume $MON_VOLUME_ID in its own container $MON_CONTAINER (phase S second-container route); floor targets that container."
-        [ "$FREE_GB" -ge "$MIN_FREE_GB" ] || mm_fail "Free space ${FREE_GB} GB is below the ${MIN_FREE_GB} GB floor on the Monterey container $MON_CONTAINER ($MON_FREE_BYTES bytes free). Floor reasoning: Monterey install needs about 26 GB, the staged installer app about 12 GB, a future full (non-delta) update download about 12 GB, plus root-patch payloads, APFS snapshots, and swap on 4 GB RAM. Phase S will not shrink external1TB a second time; freeing space is an owner ruling. Nothing was changed."
-        ;;
-      catalina-container)
-        SPACE_ROUTE="catalina-container"; TARGET_CONTAINER="$CAT_CONTAINER"
-        FREE_GB=$(mm_gb_of "$CAT_FREE_BYTES")
-        echo "Space route: Monterey volume $MON_VOLUME_ID already in the Catalina container $CAT_CONTAINER (legacy same-container route)."
-        [ "$FREE_GB" -ge "$MIN_FREE_GB" ] || mm_fail "Free space ${FREE_GB} GB is below the ${MIN_FREE_GB} GB floor on the Catalina container $CAT_CONTAINER, and the Monterey volume already sits in that container, so phase S cannot add a second container for it. Floor reasoning: Monterey install needs about 26 GB, the staged installer app about 12 GB, a future full (non-delta) update download about 12 GB, plus root-patch payloads, APFS snapshots, and swap on 4 GB RAM. Freeing space is an owner ruling; this package never deletes user data to make room. Nothing was changed."
-        ;;
-      ambiguous)
-        mm_fail "A volume named '$TARGET_VOLUME' exists but its container cannot be classified (container ${MON_CONTAINER:-unknown}, physical store ${MON_PHYS_ID:-unknown}). Ambiguous target — refusing. Nothing was changed."
-        ;;
-      *)
-        SPACE_ROUTE="unprovisioned"; TARGET_CONTAINER="$CAT_CONTAINER"
-        FREE_GB=$(mm_gb_of "$CAT_FREE_BYTES")
-        if [ "$FREE_GB" -lt "$MIN_FREE_GB" ]; then
-          mm_fail "Free space ${FREE_GB} GB is below the ${MIN_FREE_GB} GB floor on the Catalina container $CAT_CONTAINER ($CAT_FREE_BYTES bytes free), and no Monterey container is provisioned yet. Run phase S first: at the MontereyMigration menu choose S (space: shrink external1TB by 100 GB and create the Monterey container), then re-run this phase. Floor reasoning: Monterey install needs about 26 GB, the staged installer app about 12 GB, a future full (non-delta) update download about 12 GB, plus root-patch payloads, APFS snapshots, and swap on 4 GB RAM. Nothing was changed."
-        fi
-        echo "Space route: no Monterey volume yet; Catalina container $CAT_CONTAINER meets the floor, phase B will add the volume there (legacy same-container route)."
-        ;;
-    esac
-  else
-    # Layout not recognized (external disk not visible as the rig
-    # layout): legacy floor on the boot container free space.
-    case "$FREE_GB" in ''|*[!0-9]*) mm_fail "Cannot read free space on the target container. Nothing was changed." ;; esac
-    [ "$FREE_GB" -ge "$MIN_FREE_GB" ] || mm_fail "Free space ${FREE_GB} GB is below the ${MIN_FREE_GB} GB floor on target container $CONTAINER. Run phase S first: at the MontereyMigration menu choose S (space: shrink external1TB by 100 GB and create the Monterey container), then re-run this phase. Floor reasoning: Monterey install needs about 26 GB, the staged installer app about 12 GB, a future full (non-delta) update download about 12 GB, plus root-patch payloads, APFS snapshots, and swap on 4 GB RAM. Free space or stop; this package never deletes user data to make room. Nothing was changed."
+  if [ "$MON_COUNT" -gt 1 ]; then
+    mm_fail "Found $MON_COUNT volumes named '$TARGET_VOLUME'. Ambiguous target — refusing to pick one. Nothing was changed."
   fi
-  echo "Gate free-space: PASS (${FREE_GB} GB free on target container $TARGET_CONTAINER, floor ${MIN_FREE_GB} GB)"
+  if [ "$MON_ROUTE" = "internal-container" ]; then
+    mm_fail "A Monterey volume ($MON_VOLUME_ID) exists in the internal Catalina container $BOOT_CONTAINER. This package installs Monterey only in its own external container from phase S; refusing to reuse an internal-container volume. Nothing was changed."
+  fi
+  if [ "$LAYOUT_OK" != 1 ]; then
+    mm_fail "Monterey is provisioned but the rig layout cannot be verified: $LAYOUT_ERROR. Order seen: ${ORDER_LINE:-unreadable}. Refusing to take target or staging decisions from an unverified layout. Nothing was changed."
+  fi
+  mm_monterey_position_ok || mm_fail "Monterey container $MON_CONTAINER is provisioned but not in the recorded position between the external1TB and Ubuntu physical volumes. Sequence seen: $EXT_SEQUENCE. Refusing to reuse it. Nothing was changed."
+  echo "Gate boot-container: PASS (Catalina boots from internal container $BOOT_CONTAINER, physical store $BOOT_PHYS_ID on internal disk $INTERNAL_WHOLE)"
+  echo "Gate layout: PASS (external sequence $EXT_SEQUENCE; Ubuntu stack and both booters accounted)"
+  _ext_lv_gb=$(mm_gb_of "$EXT_LV_SIZE_BYTES")
+  if [ "$_ext_lv_gb" -lt 800 ] || [ "$_ext_lv_gb" -gt 900 ]; then
+    mm_fail "external1TB logical volume is ${_ext_lv_gb} GB ($EXT_LV_SIZE_BYTES bytes), outside the about 849.5 GB class expected after the phase S shrink. Refusing to proceed on an unexpected size class. Nothing was changed."
+  fi
+  SPACE_ROUTE="space"; TARGET_CONTAINER="$MON_CONTAINER"
+  FREE_GB=$(mm_gb_of "$MON_FREE_BYTES")
+  echo "Space route: Monterey volume $MON_VOLUME_ID in its own external container $MON_CONTAINER (physical store $MON_PHYS_ID on $EXT_WHOLE); floor targets that container."
+  [ "$FREE_GB" -ge "$MIN_FREE_GB" ] || mm_fail "Free space ${FREE_GB} GB is below the ${MIN_FREE_GB} GB floor on the Monterey container $MON_CONTAINER ($MON_FREE_BYTES bytes free). Floor reasoning: Monterey install needs about 26 GB, the staged installer app about 12 GB, a future full (non-delta) update download about 12 GB, plus root-patch payloads, APFS snapshots, and swap on 4 GB RAM. Phase S will not shrink external1TB a second time; freeing space is an owner ruling. Nothing was changed."
+  echo "Gate free-space: PASS (${FREE_GB} GB free on Monterey container $TARGET_CONTAINER, floor ${MIN_FREE_GB} GB)"
 }
 
-# Staging plan and staging free-space gate for phases A and B.
-# $1 = phase letter. Sets WORK_DIR, INSTALLER_APP, OCLP_APP,
-# INSTALL_TARGET, STAGING_ROUTE, STAGING_MOUNT, STAGING_FREE_BYTES,
-# STAGING_REQUIRED_BYTES. Runs in the dry run, before ARM, on every
-# route, and STOPs with figures when the actual staging filesystem
-# cannot hold downloads still missing (phase A) plus both app
-# expansions plus the margin. Space route stages on external1TB so
-# the Catalina container (12 GB free on the rig) is never asked to
-# hold about 25 GB; legacy route stages on the Catalina container,
-# whose 60 GB floor exceeds the whole budget.
 mm_staging_plan() {
-  if [ "$SPACE_ROUTE" = "space" ]; then
-    STAGING_ROUTE="external1TB"
-    STAGING_MOUNT="$EXTERNAL_MOUNT"
-    WORK_DIR="$EXTERNAL_MOUNT/MontereyMigrationWork"
-    INSTALLER_APP="$EXTERNAL_MOUNT/Applications/Install macOS Monterey.app"
-    OCLP_APP="$EXTERNAL_MOUNT/Applications/OpenCore-Patcher.app"
-    INSTALL_TARGET="$EXTERNAL_MOUNT"
-    STAGING_FREE_BYTES="$EXT_FREE_BYTES"
-    [ -d "$EXTERNAL_MOUNT" ] && [ -w "$EXTERNAL_MOUNT" ] || mm_fail "Staging volume $EXTERNAL_VOLUME_NAME is not a writable mounted volume at $EXTERNAL_MOUNT. On the space route downloads and both staged apps go there, never on the Catalina container. Nothing was changed."
-    if [ -e "$EXTERNAL_MOUNT/Applications" ] && [ ! -d "$EXTERNAL_MOUNT/Applications" ]; then
-      mm_fail "$EXTERNAL_MOUNT/Applications exists and is not a folder; the staged apps cannot be installed there. Nothing was changed."
-    fi
-    echo "Staging route: external1TB ($EXTERNAL_MOUNT, $EXT_ID). Downloads, the Monterey installer app, and OpenCore-Patcher.app stage there; the Catalina container ($(mm_gb_of "$CAT_FREE_BYTES") GB free) receives no staging writes, only small logs and state."
-  else
-    STAGING_ROUTE="catalina-container"
-    STAGING_MOUNT="/"
-    INSTALL_TARGET="/"
-    if [ "$LAYOUT_OK" = 1 ]; then
-      STAGING_FREE_BYTES="$CAT_FREE_BYTES"
-    else
-      case "$FREE_GB" in ''|*[!0-9]*) STAGING_FREE_BYTES=0 ;; *) STAGING_FREE_BYTES=$(( FREE_GB * 1000000000 )) ;; esac
-    fi
-    echo "Staging route: Catalina container (legacy route, at or above the ${MIN_FREE_GB} GB floor). Downloads stage in the home work dir; both apps install to /Applications."
+  STAGING_ROUTE="external1TB"
+  STAGING_MOUNT="$EXTERNAL_MOUNT"
+  WORK_DIR="$EXTERNAL_MOUNT/MontereyMigrationWork"
+  INSTALLER_APP="$EXTERNAL_MOUNT/Applications/Install macOS Monterey.app"
+  OCLP_APP="$EXTERNAL_MOUNT/Applications/OpenCore-Patcher.app"
+  INSTALL_TARGET="$EXTERNAL_MOUNT"
+  STAGING_FREE_BYTES="$EXT_FREE_BYTES"
+  [ -d "$EXTERNAL_MOUNT" ] && [ -w "$EXTERNAL_MOUNT" ] || mm_fail "Staging volume $EXTERNAL_VOLUME_NAME is not a writable mounted volume at $EXTERNAL_MOUNT. Downloads and both staged apps go there, never on the internal Catalina container. Nothing was changed."
+  if [ -e "$EXTERNAL_MOUNT/Applications" ] && [ ! -d "$EXTERNAL_MOUNT/Applications" ]; then
+    mm_fail "$EXTERNAL_MOUNT/Applications exists and is not a folder; the staged apps cannot be installed there. Nothing was changed."
   fi
-  # A pre-existing staging work dir may hold only this package's
-  # artifacts. Anything else means the folder is not ours to write.
+  echo "Staging route: external1TB ($EXTERNAL_MOUNT, logical volume $EXT_LV_ID). Downloads, the Monterey installer app, and OpenCore-Patcher.app stage there; the internal Catalina container ($(mm_gb_of "$BOOT_FREE_BYTES") GB not allocated) and the Monterey volume receive no staging writes."
   if [ -d "$WORK_DIR" ]; then
     for _entry in "$WORK_DIR"/* "$WORK_DIR"/.[!.]*; do
       [ -e "$_entry" ] || continue
       case "${_entry##*/}" in
-        OpenCore-Patcher.pkg|InstallAssistant.pkg|OpenCore-Patcher.pkg.part|InstallAssistant.pkg.part) : ;;
+        OpenCore-Patcher.pkg|InstallAssistant.pkg|OpenCore-Patcher.pkg.part|InstallAssistant.pkg.part|Build-Folder|MontereyMigration.app) : ;;
         *) mm_fail "Staging work dir $WORK_DIR already contains '${_entry##*/}', which is not a MontereyMigration artifact. Refusing to write into a folder that may hold owner data; move it aside or stop. Nothing was changed." ;;
       esac
     done
@@ -452,6 +810,6 @@ mm_staging_plan() {
   echo "Staging plan: installer app $INSTALLER_APP (installer -target $INSTALL_TARGET)"
   echo "Staging plan: OpenCore-Patcher.app $OCLP_APP (installer -target $INSTALL_TARGET)"
   echo "Staging budget: downloads still missing $STAGING_MISSING_DOWNLOAD_BYTES bytes + installer app $STAGE_INSTALLER_APP_BYTES bytes + OpenCore-Patcher.app $STAGE_OCLP_APP_BYTES bytes + margin $STAGE_MARGIN_BYTES bytes = $STAGING_REQUIRED_BYTES bytes required on $STAGING_ROUTE; free there is $STAGING_FREE_BYTES bytes ($(mm_gb_of "$STAGING_FREE_BYTES") GB)."
-  [ "$STAGING_FREE_BYTES" -ge "$STAGING_REQUIRED_BYTES" ] || mm_fail "Staging space insufficient on $STAGING_ROUTE ($STAGING_MOUNT): $STAGING_FREE_BYTES bytes free, $STAGING_REQUIRED_BYTES bytes required (downloads still missing $STAGING_MISSING_DOWNLOAD_BYTES + installer app $STAGE_INSTALLER_APP_BYTES + OpenCore-Patcher.app $STAGE_OCLP_APP_BYTES + margin $STAGE_MARGIN_BYTES). Refusing to start staging writes a volume cannot hold; on the space route staging never falls back to the Catalina container. Free space on the staging volume or stop; this package never deletes user data to make room. Nothing was changed."
+  [ "$STAGING_FREE_BYTES" -ge "$STAGING_REQUIRED_BYTES" ] || mm_fail "Staging space insufficient on $STAGING_ROUTE ($STAGING_MOUNT): $STAGING_FREE_BYTES bytes free, $STAGING_REQUIRED_BYTES bytes required (downloads still missing $STAGING_MISSING_DOWNLOAD_BYTES + installer app $STAGE_INSTALLER_APP_BYTES + OpenCore-Patcher.app $STAGE_OCLP_APP_BYTES + margin $STAGE_MARGIN_BYTES). Refusing to start staging writes a volume cannot hold; staging never falls back to the internal Catalina container or the Monterey volume. Free space on external1TB or stop; this package never deletes user data to make room. Nothing was changed."
   echo "Gate staging-space: PASS ($STAGING_FREE_BYTES bytes free on $STAGING_ROUTE, $STAGING_REQUIRED_BYTES bytes required)"
 }
