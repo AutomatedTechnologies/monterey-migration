@@ -1,0 +1,6 @@
+#!/bin/bash
+# MontereyMigration — Detroit Automation Academy wrapper executable.
+# Opens the bundled phase menu in Terminal. Mirrors the
+# CatalinaUpgrade precedent wrapper.
+RES="$(cd "$(dirname "$0")/../Resources" && pwd)"
+open -a Terminal "$RES/MontereyMigration.command"
