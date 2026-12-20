@@ -3,7 +3,12 @@
 # Dry run first: gates and plan only, no downloads. Type ARM to fetch
 # OpenCore-Patcher.pkg (OCLP 2.5.1, GitHub release) and
 # InstallAssistant.pkg (macOS Monterey 12.7.6, Apple CDN) into the
-# work dir and verify size, hash, and package signature for both.
+# staging work dir and verify size, hash, and package signature for
+# both. Staging location is route-decided and gated before ARM
+# (mm_staging_plan): on the space route the work dir is on
+# external1TB, never the Catalina container with its 12 GB free; on
+# the legacy route it is the home work dir on the Catalina container
+# at or above the 60 GB floor.
 # Neither artifact is redistributed in this package; both are fetched
 # at runtime, pinned, and verified. A pin mismatch is a STOP.
 set -u
@@ -20,7 +25,7 @@ echo "  from $OCLP_URL"
 echo "Fetch 2: InstallAssistant.pkg (Monterey $TARGET_OS) — $INSTALLER_SIZE bytes, SHA-1 $INSTALLER_SHA1"
 echo "  from $INSTALLER_URL"
 
-if ! mm_arm "download the two pinned artifacts above into $WORK_DIR (about 13 GB total) and verify size, hash, and signature. No disk, volume, or system change."; then
+if ! mm_arm "download the two pinned artifacts above into $WORK_DIR on $STAGING_ROUTE (about 13 GB total) and verify size, hash, and signature. No partition, volume, or system change; staging writes go only to the staging work dir named above."; then
   exit 0
 fi
 
@@ -43,6 +48,6 @@ mm_verify_oclp_signature "$OCLP_PKG"
 fetch_pinned "$INSTALLER_URL" "$INSTALLER_PKG" "$INSTALLER_SIZE" 1 "$INSTALLER_SHA1" "InstallAssistant.pkg"
 mm_verify_installer_signature "$INSTALLER_PKG"
 
-mm_state "PHASE_A_VERIFIED oclp=$OCLP_PKG installer=$INSTALLER_PKG container=$CONTAINER boot_whole=$BOOT_WHOLE"
+mm_state "PHASE_A_VERIFIED oclp=$OCLP_PKG installer=$INSTALLER_PKG container=$CONTAINER target_container=$TARGET_CONTAINER space_route=$SPACE_ROUTE staging_route=$STAGING_ROUTE work_dir=\"$WORK_DIR\" installer_app=\"$INSTALLER_APP\" oclp_app=\"$OCLP_APP\" install_target=\"$INSTALL_TARGET\" boot_whole=$BOOT_WHOLE"
 echo "Phase A resolved: both artifacts fetched and verified."
 echo "Next: Phase-B-Installer-Media.command (dry run first). Phase C is your hands; read PHASE-C.md before phase B arms anything."

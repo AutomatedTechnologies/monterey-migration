@@ -1,4 +1,60 @@
-# DESIGN — OCLP Monterey migration package (builder hand, 2026-12-19)
+# DESIGN — OCLP Monterey migration package
+
+## 0.2.0 addendum (builder hand, 2026-12-20): phase S, space
+
+Rig phase A of 0.1.0 stopped correctly: MacBookAir5,2, Catalina
+10.15.8, 12 GB free against the 60 GB floor on the Catalina
+container, nothing changed. Justin ruled 2026-12-20 01:37 EST to
+automate container grow +100 GB and build and publish 0.2.0; this
+build is the build half only, staged for a different verifier and
+publisher.
+
+Deviation, plainly: the Catalina container cannot grow into the
+space a further external1TB shrink would free. The external GPT
+order is EFI, external1TB HFS+, Catalina APFS container, Ubuntu
+CoreStorage, Apple_Boot; the Catalina container was inserted
+immediately after external1TB, so freed space precedes it and an
+APFS container grows only forward, toward Ubuntu. Phase S instead
+shrinks external1TB by a further 100 GB and creates a new APFS
+container holding the Monterey volume in the freed space, between
+external1TB and the Catalina container. Same +100 GB, same
+rollback (boot Catalina; delete the Monterey volume/container).
+One command, runtime-discovered partition identifier, typed ARM,
+identity fingerprint re-verified immediately before the write,
+partition table read back after it, no retry, no second shrink
+(state file plus marker guard). external1TB must show 150 GB free
+before the shrink (100 GB shrink plus 50 GB margin left on
+external1TB). Phase A floors on the Monterey container when
+provisioned and otherwise stops directing the owner to phase S;
+phase B reuses a provisioned Monterey volume with no addVolume
+and keeps the legacy addVolume route only when no Monterey volume
+exists and the Catalina container meets the floor. Backup wording
+distinguishes no backup visible to this Catalina system from no
+backup existing; no earlier backup is claimed to cover Catalina.
+All 0.1.0 pins, permanent flags, and phases C/D stand, with
+PHASE-C target-volume wording updated for the two-container
+layout. The 0.1.0 design record follows unchanged.
+
+Verifier fix rebuild (same day, staged zip superseded): staging
+moved off the Catalina container on the space route. Downloads,
+the expanded installer app, and OpenCore-Patcher.app stage on
+external1TB (MontereyMigrationWork and Applications folders,
+installer -target the external1TB mount), gated before ARM on
+external1TB free space against downloads still missing plus both
+app budgets plus margin (32,647,310,146 bytes in phase A,
+19,500,000,000 in phase B); the Monterey volume is never a
+staging area because phase C requires it empty or near-empty, and
+the legacy route keeps home and /Applications staging under the
+same budget gate. Post-surgery read-back identity is by substance
+(type, name, exact size, exact adjacent index), accepting
+identifier renumbering after partition insertion, with marker and
+state reconciliation on an already-provisioned re-run. The layout
+Catalina container must equal the boot container in phases S, A,
+and B. Typed ARM, OVERRIDE, menu, and device confirmations match
+exactly with no whitespace padding, and test hooks are inert
+without a home-folder test-mode marker file.
+
+---
 
 Authorization: Justin Spencer Smith, 2026-12-19 23:33 EST, "Begin
 designing that migration and publish to JavaDistro when ready." This

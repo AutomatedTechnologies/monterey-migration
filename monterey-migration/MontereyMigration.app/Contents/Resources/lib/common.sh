@@ -1,17 +1,42 @@
-# common.sh — shared gates for MontereyMigration phases A/B/D.
+# common.sh — shared gates for MontereyMigration phases S/A/B/D (0.2.0).
 # Bash 3.2 compatible (stock macOS). Sourced, never executed directly.
-# Test hooks (off-machine gate tests only; unset on the rig, live reads
-# are used): MONTEREY_TEST_MODEL, MONTEREY_TEST_OS_VERSION,
-# MONTEREY_TEST_OS_BUILD, MONTEREY_TEST_RAM_GB, MONTEREY_TEST_AC
-# (yes/no), MONTEREY_TEST_FREE_GB, MONTEREY_TEST_BACKUP_AGE_DAYS
-# (integer or "none"), MONTEREY_TEST_CONTAINER, MONTEREY_TEST_BOOT_WHOLE,
+# Test hooks (off-machine gate tests only): MONTEREY_TEST_MODEL,
+# MONTEREY_TEST_OS_VERSION, MONTEREY_TEST_OS_BUILD,
+# MONTEREY_TEST_RAM_GB, MONTEREY_TEST_AC (yes/no),
+# MONTEREY_TEST_FREE_GB, MONTEREY_TEST_BACKUP_AGE_DAYS (integer or
+# "none"), MONTEREY_TEST_CONTAINER, MONTEREY_TEST_BOOT_WHOLE,
 # MONTEREY_TEST_DISPLAY, MONTEREY_TEST_WIFI, MONTEREY_TEST_BLUETOOTH,
-# MONTEREY_TEST_AUDIO, MONTEREY_TEST_CSR, MONTEREY_STATE_DIR,
-# MONTEREY_WORK_DIR, MONTEREY_INSTALLER_APP, MONTEREY_OCLP_APP,
-# MONTEREY_JAVADISTRO_APP, MONTEREY_USB_DEVICE, MONTEREY_USB_VOLUME,
-# MONTEREY_VOLUMES_DIR, MONTEREY_TARGET_MOUNT. Pins below have NO override: a mismatch is a
-# STOP, never a search for alternatives.
+# MONTEREY_TEST_AUDIO, MONTEREY_TEST_CSR, and the path redirects
+# MONTEREY_STATE_DIR, MONTEREY_WORK_DIR, MONTEREY_INSTALLER_APP,
+# MONTEREY_OCLP_APP, MONTEREY_JAVADISTRO_APP, MONTEREY_VOLUMES_DIR,
+# MONTEREY_TARGET_MOUNT, MONTEREY_EXTERNAL_MOUNT. Every one of those
+# is INERT unless the test-mode marker file
+# ~/.academy-monterey-migration-test-mode exists: environment alone
+# cannot trigger them on the rig, and the marker must never be
+# created there (see README). MONTEREY_USB_DEVICE and
+# MONTEREY_USB_VOLUME are not test hooks; they are documented owner
+# inputs naming the USB erase target, and both are fingerprinted and
+# verified before ARM either way. Space-phase layout inventory and
+# the staging plan live in lib/space.sh (diskutil seam). Pins below
+# have NO override: a mismatch is a STOP, never a search for
+# alternatives.
+MM_TEST_MODE=0
+if [ -n "${HOME:-}" ] && [ -f "$HOME/.academy-monterey-migration-test-mode" ]; then
+  MM_TEST_MODE=1
+fi
+if [ "$MM_TEST_MODE" != 1 ]; then
+  unset MONTEREY_TEST_MODEL MONTEREY_TEST_OS_VERSION \
+    MONTEREY_TEST_OS_BUILD MONTEREY_TEST_RAM_GB MONTEREY_TEST_AC \
+    MONTEREY_TEST_FREE_GB MONTEREY_TEST_BACKUP_AGE_DAYS \
+    MONTEREY_TEST_CONTAINER MONTEREY_TEST_BOOT_WHOLE \
+    MONTEREY_TEST_DISPLAY MONTEREY_TEST_WIFI MONTEREY_TEST_BLUETOOTH \
+    MONTEREY_TEST_AUDIO MONTEREY_TEST_CSR MONTEREY_STATE_DIR \
+    MONTEREY_WORK_DIR MONTEREY_INSTALLER_APP MONTEREY_OCLP_APP \
+    MONTEREY_JAVADISTRO_APP MONTEREY_VOLUMES_DIR \
+    MONTEREY_TARGET_MOUNT MONTEREY_EXTERNAL_MOUNT
+fi
 
+MM_VERSION="0.2.0"
 EXPECTED_MODEL="MacBookAir5,2"
 TARGET_OS="12.7.6"
 TARGET_BUILD="21H1320"
@@ -34,6 +59,22 @@ INSTALLER_SHA1="c6c739887291bb4ac38f62e98a783ea078c7a529"
 # app for Monterey 12.7.6 build 21H1320. Phase B gates on it exactly.
 INSTALLER_APP_VERSION="17.7.61"
 
+# Staging budget, bytes. Phase A downloads both pinned artifacts;
+# phase B expands them into the Monterey installer app (about 12 GB,
+# budgeted 13 GB) and OpenCore-Patcher.app (budgeted 1.5 GB). The
+# staging gate reserves downloads still missing plus both app
+# expansions plus a 5 GB margin on the actual staging filesystem
+# before ARM, so no phase starts writing about 25 GB onto a volume
+# that cannot hold it. On the space route the staging filesystem is
+# external1TB, never the Catalina container (12 GB free on the rig);
+# on the legacy route it is the Catalina container, whose 60 GB
+# floor already exceeds this budget. See mm_staging_plan in
+# lib/space.sh.
+STAGE_DOWNLOAD_BYTES=$(( OCLP_SIZE + INSTALLER_SIZE ))
+STAGE_INSTALLER_APP_BYTES=13000000000
+STAGE_OCLP_APP_BYTES=1500000000
+STAGE_MARGIN_BYTES=5000000000
+
 STATE_DIR="${MONTEREY_STATE_DIR:-$HOME/Library/Logs/AcademyMontereyMigration}"
 STATE="$STATE_DIR/state.txt"
 WORK_DIR="${MONTEREY_WORK_DIR:-$HOME/MontereyMigrationWork}"
@@ -43,16 +84,17 @@ TARGET_MOUNT="${MONTEREY_TARGET_MOUNT:-/Volumes/Monterey}"
 VOLUMES_DIR="${MONTEREY_VOLUMES_DIR:-/Volumes}"
 
 mm_init() { # $1 = phase letter
+  PHASE_LETTER="$1"
   mkdir -p "$STATE_DIR" || { echo "STOP: cannot create state dir $STATE_DIR"; exit 1; }
   LOG="$STATE_DIR/phase-$1.log"
   exec > >(tee -a "$LOG") 2>&1
-  echo "=== MontereyMigration phase $1 — MacBookAir5,2 to macOS Monterey $TARGET_OS (build $TARGET_BUILD) ==="
+  echo "=== MontereyMigration $MM_VERSION phase $1 — MacBookAir5,2 to macOS Monterey $TARGET_OS (build $TARGET_BUILD) ==="
   echo "Date: $(date)  Log: $LOG  State: $STATE"
   echo "PERMANENT FLAGS: Monterey is unsupported by Apple on this model; SIP stays lowered on the Monterey volume; root patches are wiped by macOS updates and must be reapplied; no delta updates; Monterey security updates ended 2024-07-29."
 }
 
-mm_fail() { echo "STOP: $1"; echo "state=STOPPED reason=$1" >> "$STATE"; exit 1; }
-mm_state() { echo "state=$1" >> "$STATE"; echo "State recorded: $1"; }
+mm_fail() { echo "STOP: $1"; echo "state=STOPPED version=$MM_VERSION reason=$1" >> "$STATE"; exit 1; }
+mm_state() { echo "state=$1 version=$MM_VERSION" >> "$STATE"; echo "State recorded: $1"; }
 
 info_field() { # $1 text, $2 key
   printf '%s\n' "$1" | awk -F: -v k="$2" '
@@ -118,21 +160,20 @@ inv_boot_whole() {
   info_field "$_info" "Part of Whole"
 }
 
-# Gates for phases A and B: exact model, Catalina 10.15.x start, AC,
-# RAM report (warn under 8 GB; this rig has 4 GB — never a hard stop),
-# free-space floor on the target container, backup recency.
-# Sets globals MODEL OS_VER RAM_GB FREE_GB BACKUP_AGE CONTAINER BOOT_WHOLE.
-mm_gates_ab() {
+# Basic gates shared by phases S, A, and B: exact model, Catalina
+# 10.15.x start, AC, RAM report (warn under 8 GB; this rig has 4 GB
+# — never a hard stop). Sets MODEL OS_VER RAM_GB BACKUP_AGE
+# CONTAINER BOOT_WHOLE and the legacy FREE_GB.
+mm_gates_basic() {
   MODEL=$(inv_model); OS_VER=$(inv_os); RAM_GB=$(inv_ram_gb)
   FREE_GB=$(inv_free_gb); BACKUP_AGE=$(inv_backup_age)
   CONTAINER=$(inv_container); BOOT_WHOLE=$(inv_boot_whole)
   echo "Model: $MODEL | RAM: ${RAM_GB} GB | Current OS: $OS_VER (build $(inv_build))"
-  echo "Target container: ${CONTAINER:-unknown} on boot disk ${BOOT_WHOLE:-unknown} | free: ${FREE_GB} GB | backup age: $BACKUP_AGE"
   [ "$MODEL" = "$EXPECTED_MODEL" ] || mm_fail "Model is $MODEL; this package is built only for $EXPECTED_MODEL (MacBook Air 13-inch, Mid 2012). Nothing was changed."
   echo "Gate model: PASS"
   case "$OS_VER" in
     10.15.*) echo "Gate starting-OS: PASS (Catalina $OS_VER)" ;;
-    *) mm_fail "Expected starting OS Catalina 10.15.x for phases A/B, found $OS_VER. Nothing was changed." ;;
+    *) mm_fail "Expected starting OS Catalina 10.15.x for phases S/A/B, found $OS_VER. Nothing was changed." ;;
   esac
   if [ "$RAM_GB" -lt 8 ]; then
     echo "Gate RAM: WARN — ${RAM_GB} GB is under 8 GB. This rig has 4 GB by design; Monterey on 4 GB is slow, swap-heavy, and single-app work. Proceeding is the owner's ruled choice, not a defect."
@@ -143,16 +184,37 @@ mm_gates_ab() {
   echo "Gate AC: PASS"
   [ -n "$CONTAINER" ] || mm_fail "Cannot identify the APFS container of the Catalina boot volume. Refusing to guess where the Monterey volume would go. Nothing was changed."
   [ -n "$BOOT_WHOLE" ] || mm_fail "Cannot identify the boot disk. Refusing to guess which disk is internal. Nothing was changed."
-  case "$FREE_GB" in ''|*[!0-9]*) mm_fail "Cannot read free space on the target container. Nothing was changed." ;; esac
-  [ "$FREE_GB" -ge "$MIN_FREE_GB" ] || mm_fail "Free space ${FREE_GB} GB is below the ${MIN_FREE_GB} GB floor on target container $CONTAINER. Floor reasoning: Monterey install needs about 26 GB, the staged installer app about 12 GB, a future full (non-delta) update download about 12 GB, plus root-patch payloads, APFS snapshots, and swap on 4 GB RAM. Free space or stop; this package never deletes user data to make room. Nothing was changed."
-  echo "Gate free-space: PASS (${FREE_GB} GB free, floor ${MIN_FREE_GB} GB)"
+}
+
+# Backup recency gate line. "none" means no backup is visible to
+# this Catalina system through tmutil; it does not prove no backup
+# exists on another volume or system, and no earlier backup is
+# claimed to cover the current Catalina system.
+mm_gate_backup() {
   if [ "$BACKUP_AGE" = "none" ]; then
-    echo "Gate backup: WARN — no Time Machine backup found. ARM will require a typed OVERRIDE."
+    echo "Gate backup: WARN — no Time Machine backup is visible to this Catalina system (tmutil found none). That does not prove no backup exists elsewhere, and no earlier backup is claimed to cover the current Catalina system. ARM will require a typed OVERRIDE."
   elif [ "$BACKUP_AGE" -gt "$BACKUP_MAX_AGE_DAYS" ] 2>/dev/null; then
-    echo "Gate backup: WARN — latest backup is ${BACKUP_AGE} days old (limit ${BACKUP_MAX_AGE_DAYS}). ARM will require a typed OVERRIDE."
+    echo "Gate backup: WARN — latest backup visible to this system is ${BACKUP_AGE} days old (limit ${BACKUP_MAX_AGE_DAYS}). ARM will require a typed OVERRIDE."
   else
-    echo "Gate backup: PASS (${BACKUP_AGE} days old)"
+    echo "Gate backup: PASS (latest backup visible to this system is ${BACKUP_AGE} days old)"
   fi
+}
+
+# Gates for phases A and B: basic gates, layout inventory, target
+# free-space floor (Monterey container when provisioned; phase S
+# direction when not), staging plan and staging free-space gate on
+# the actual staging filesystem, backup recency. BOOT_WHOLE is the
+# boot volume's Part of Whole, which is the synthesized Catalina
+# container disk, not a physical disk; physical-disk identity comes
+# from the layout inventory (EXT_WHOLE, INTERNAL_WHOLE).
+mm_gates_ab() {
+  mm_gates_basic
+  mm_layout_inventory
+  if [ "$LAYOUT_OK" = 1 ]; then mm_layout_print; fi
+  mm_space_gate_ab
+  echo "Catalina container: $CONTAINER | target container: $TARGET_CONTAINER | boot container disk: $BOOT_WHOLE | backup age: $BACKUP_AGE"
+  mm_staging_plan "$PHASE_LETTER"
+  mm_gate_backup
 }
 
 # Typed ARM, then backup OVERRIDE if the backup gate warned.
@@ -161,12 +223,14 @@ mm_arm() { # $1 = one-line plan summary
   echo "DRY RUN complete. No changes made."
   echo "Plan: $1"
   printf "Type ARM to proceed, anything else to stop: "
-  read -r _ans || _ans=""
+  # IFS= keeps leading/trailing whitespace, so a whitespace-padded
+  # " ARM" or "ARM " is not ARM. The typed word must match exactly.
+  IFS= read -r _ans || _ans=""
   if [ "$_ans" != "ARM" ]; then echo "Not armed. Exiting clean. Nothing was changed."; return 1; fi
   if [ "$BACKUP_AGE" = "none" ] || { [ "$BACKUP_AGE" != "none" ] && [ "$BACKUP_AGE" -gt "$BACKUP_MAX_AGE_DAYS" ] 2>/dev/null; }; then
-    printf "Backup gate did not pass (age: %s). Type OVERRIDE to proceed without a recent backup: " "$BACKUP_AGE"
-    read -r _ov || _ov=""
-    [ "$_ov" = "OVERRIDE" ] || mm_fail "No recent backup and no OVERRIDE. Nothing was changed."
+    printf "Backup gate did not pass (age visible to this system: %s; none visible does not prove none exists, and no earlier backup is claimed to cover this Catalina system). Type OVERRIDE to proceed without a recent backup visible to this system: " "$BACKUP_AGE"
+    IFS= read -r _ov || _ov=""
+    [ "$_ov" = "OVERRIDE" ] || mm_fail "No recent backup visible to this system and no OVERRIDE. Nothing was changed."
     echo "Backup OVERRIDE accepted and logged."
   fi
   return 0
@@ -202,3 +266,6 @@ mm_verify_installer_signature() { # $1 pkg path
   printf '%s' "$_sig" | grep -qi "Apple" || mm_fail "InstallAssistant.pkg signature output names no Apple signer. STOP — refusing to use it."
   echo "Gate installer-signature: PASS (Apple signer present)"
 }
+
+# Space-phase layout inventory and target-space gate (0.2.0).
+. "$RES/lib/space.sh"

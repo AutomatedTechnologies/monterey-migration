@@ -1,6 +1,8 @@
 # PIN — runtime-fetched artifacts (never redistributed)
 
-Pinned 2026-12-19 from researcher-verified primary sources. The phase
+Package version 0.2.0 (2026-12-20, space phase). Pins below are
+unchanged from 0.1.0; phase S fetches nothing. Pinned 2026-12-19
+from researcher-verified primary sources. The phase
 scripts enforce every pin at runtime on the rig. A mismatch is a
 STOP; no alternative artifact is searched for, ever.
 
@@ -30,8 +32,12 @@ STOP; no alternative artifact is searched for, ever.
   hunting for a substitute.
 - Identity checks at runtime: pkgutil signature names an Apple
   signer; the pinned package is always installed over any
-  pre-existing app (a pre-existing app never skips the pin); the
-  installed app is exactly "Install macOS Monterey.app" with bundle
+  pre-existing app (a pre-existing app never skips the pin), to the
+  staging target for the route (installer -target
+  /Volumes/external1TB on the space route, so the app lands under
+  external1TB/Applications and never on the Catalina container
+  with its 12 GB free; installer -target / on the legacy route);
+  the installed app is exactly "Install macOS Monterey.app" with bundle
   version 17.7.61 (Apple versions the installer app itself in the
   17.x series; 17.7.61 is the app for Monterey 12.7.6 build
   21H1320), and any other or unreadable version STOPs phase B

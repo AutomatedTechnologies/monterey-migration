@@ -1,9 +1,18 @@
 # Phase C — your hands, screen by screen
 
-Preconditions: phase A verified, phase B resolved (installer media
-ready, Monterey volume added, OpenCore-Patcher.app installed, EFI
-partition identity recorded in
-~/Library/Logs/AcademyMontereyMigration/state.txt). AC power
+Preconditions: phase S resolved or reported unnecessary or already
+provisioned (0.2.0 space phase), phase A verified, phase B resolved
+(installer media ready, Monterey volume provisioned — in its own
+container on the space-phase route, or added to the Catalina
+container on the legacy route — OpenCore-Patcher.app installed at
+its recorded staging path, EFI partition identity recorded in
+~/Library/Logs/AcademyMontereyMigration/state.txt). Staging paths
+are recorded in that state file: on the space-phase route the
+downloads are in /Volumes/external1TB/MontereyMigrationWork and
+both apps are under /Volumes/external1TB/Applications; on the
+legacy route downloads are in ~/MontereyMigrationWork and both
+apps are in /Applications on Catalina. The Monterey volume holds
+no staging files on either route. AC power
 connected. External drive and USB installer both connected. Budget
 two to four hours, mostly unattended install time on a USB hard disk
 with 4 GB RAM. Any screen that does not match its expected result
@@ -13,7 +22,12 @@ holding Option and pick Catalina-External or High Sierra.
 
 ## C1. Build OpenCore in the OCLP GUI
 
-1. In Catalina, open /Applications/OpenCore-Patcher.app.
+1. In Catalina, open OpenCore-Patcher.app from its staged
+   location: /Volumes/external1TB/Applications/OpenCore-Patcher.app
+   on the space-phase route, or /Applications/OpenCore-Patcher.app
+   on the legacy route. The exact path is the oclp_app value
+   recorded in the state file. Stop if it is not there; do not
+   download a substitute.
    Expected: OCLP main window with Build and Install OpenCore,
    Create macOS Installer, Post-Install Root Patch, Settings.
    Stop if: the app will not open, or names a different version
@@ -67,10 +81,18 @@ holding Option and pick Catalina-External or High Sierra.
 
 ## C4. Verify the target volume, then install
 
-11. Open Disk Utility. Expected: the external container lists
-    Catalina-External and Monterey volumes. Select Monterey and
-    confirm it is APFS and empty or near-empty.
-    Stop if: Monterey is absent, or Catalina-External is absent.
+11. Open Disk Utility. Expected on the space-phase route: two
+    APFS containers on the external disk — the Catalina container
+    listing Catalina-External, and the Monterey container listing
+    the Monterey volume. Expected on the legacy route: one external
+    container listing Catalina-External and Monterey. Either way,
+    select Monterey and confirm it is APFS and empty or
+    near-empty, and confirm Catalina-External is present in its
+    container.
+    Stop if: Monterey is absent, more than one Monterey volume is
+    listed, or Catalina-External is absent.
+    Staging never writes to the Monterey volume, so empty or
+    near-empty is the expected state on both routes.
     Stop if: Monterey is not empty or near-empty — if it holds user
     data, an existing system, or anything you did not expect, do not
     install over it and do not delete anything to make it empty;
@@ -78,7 +100,9 @@ holding Option and pick Catalina-External or High Sierra.
     volume contains. Reusing or clearing a non-empty Monterey volume
     is a separate owner ruling, never an install-time improvisation.
     Do not erase, partition, or create anything in Disk Utility;
-    volume creation was phase B. Quit Disk Utility.
+    volume creation was phase S or phase B. Never delete the
+    Ubuntu partition, external1TB, or the Catalina container.
+    Quit Disk Utility.
 12. Choose Install macOS Monterey, Continue, agree to the license.
     Expected: a volume picker.
 13. Select the Monterey volume — and only the Monterey volume.
@@ -107,14 +131,16 @@ holding Option and pick Catalina-External or High Sierra.
     acceleration, and an OCLP prompt offering root patches. That is
     normal before patching, not a failure.
 17. Get OpenCore-Patcher.app onto Monterey first — it is not there
-    by default, and phase B installed it on Catalina, not Monterey.
-    In Finder on Monterey, open the Catalina-External volume, then
-    its Applications folder, and copy OpenCore-Patcher.app from
-    there into Monterey's Applications folder (enter the admin
-    password if Finder asks). That copy is the pinned 2.5.1 app
-    phase B installed and version-gated; do not download a
-    substitute. Stop if: Catalina-External or its Applications
-    folder does not show OpenCore-Patcher.app, or the copied app
+    by default, and phase B staged it outside Monterey. In Finder
+    on Monterey, open the staged location recorded in the state
+    file — the external1TB volume, then its Applications folder,
+    on the space-phase route; the Catalina-External volume, then
+    its Applications folder, on the legacy route — and copy
+    OpenCore-Patcher.app from there into Monterey's Applications
+    folder (enter the admin password if Finder asks). That copy is
+    the pinned 2.5.1 app phase B installed and version-gated; do
+    not download a substitute. Stop if: the recorded staging
+    location does not show OpenCore-Patcher.app, or the copied app
     names any version other than 2.5.1 — report it instead of
     fetching another copy. Then open the copied
     OpenCore-Patcher.app from Monterey's Applications folder,
@@ -154,3 +180,9 @@ holding Option and pick Catalina-External or High Sierra.
   step 17 and phase D.
 - Keep the USB installer media until Monterey has survived one
   week of real use.
+- After a phase D pass, the staging work dir and both staged apps
+  may be deleted from their recorded staging paths to reclaim
+  about 27 GB on external1TB (space-phase route) or on the
+  Catalina container (legacy route). Keep them until then; a
+  root-patch reapply needs OpenCore-Patcher.app, and the copy in
+  Monterey's Applications folder from step 17 is the one to keep.

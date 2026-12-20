@@ -4,18 +4,27 @@
 # exact USB device), this phase:
 #   1. re-verifies both phase A artifacts (pins + signatures),
 #   2. installs the pinned InstallAssistant.pkg over any pre-existing
-#      app, producing /Applications/Install macOS Monterey.app, and
-#      verifies its identity (exact name, pinned app version for
-#      Monterey 12.7.6 build 21H1320, createinstallmedia present,
-#      Apple anchor),
+#      app at the staging installer-app path, and verifies its
+#      identity (exact name, pinned app version for Monterey 12.7.6
+#      build 21H1320, createinstallmedia present, Apple anchor),
 #   3. installs the pinned OpenCore-Patcher.pkg over any pre-existing
-#      app, producing /Applications/OpenCore-Patcher.app, and verifies
+#      app at the staging OpenCore-Patcher.app path, and verifies
 #      its version is exactly 2.5.1 (GUI use is phase C),
+# Staging paths are route-decided and gated before ARM
+# (mm_staging_plan): space route stages both apps under
+# /Volumes/external1TB/Applications with installer -target
+# /Volumes/external1TB, never on the Catalina container with its
+# 12 GB free; legacy route uses /Applications with -target /.
 #   4. re-verifies the USB device fingerprint immediately before
 #      createinstallmedia erases that USB device — and only that device,
-#   5. adds a new APFS volume named Monterey to the Catalina container.
-# It never erases a whole disk, never touches the internal High Sierra
-# disk, the Ubuntu partition, external1TB data, or the Catalina volume.
+#   5. ensures the Monterey APFS volume: when phase S provisioned it
+#      in its own container, verifies and reuses it with no addVolume;
+#      when no Monterey volume exists and the Catalina container
+#      meets the floor, adds it there (legacy same-container route).
+# It never erases a whole disk and never touches the internal High
+# Sierra disk, the Ubuntu partition, or the Catalina volume. On the
+# space route its only external1TB writes are the staging work dir
+# reads and the two staged apps under external1TB/Applications.
 # The USB device is never auto-picked: set MONTEREY_USB_DEVICE to the
 # whole-disk identifier (for example /dev/disk3) after reading the
 # candidate list this script prints. Ambiguity is a STOP. The USB
@@ -54,10 +63,19 @@ usb_fingerprint() { # $1 device; sets FP_* globals or STOPs
   esac
   [ "$FP_LOCATION" = "External" ] || mm_fail "$1 reports Device Location '${FP_LOCATION:-unknown}', not External. Refusing to erase a non-external device. Nothing was changed."
   [ "$FP_PROTOCOL" = "USB" ] || mm_fail "$1 reports Protocol '${FP_PROTOCOL:-unknown}', not USB. Installer media must be a USB device. Nothing was changed."
-  [ "$FP_ID" != "$BOOT_WHOLE" ] || mm_fail "$1 is the boot disk ($BOOT_WHOLE). Refusing. Nothing was changed."
-  # The external data disk holding Catalina/external1TB is the boot
-  # disk's whole disk in this rig layout; the check above covers it.
-  # A second guard: refuse any device whose size class matches the
+  # BOOT_WHOLE and the container identifiers are synthesized disks,
+  # not physical disks; comparing them here only refuses a device
+  # that somehow reports a container's identifier. The physical
+  # guards are location External and USB protocol above, inequality
+  # with the layout's external whole disk and internal whole disk
+  # below, and the size-class refusal after them.
+  [ "$FP_ID" != "$BOOT_WHOLE" ] || mm_fail "$1 reports the boot container identifier ($BOOT_WHOLE). Refusing. Nothing was changed."
+  if [ "$LAYOUT_OK" = 1 ]; then
+    [ "$FP_ID" != "$EXT_WHOLE" ] || mm_fail "$1 is the external data disk $EXT_WHOLE holding external1TB, the Catalina container, and Ubuntu. Refusing to erase it. Nothing was changed."
+    [ -z "$INTERNAL_WHOLE" ] || [ "$FP_ID" != "$INTERNAL_WHOLE" ] || mm_fail "$1 is the internal disk $INTERNAL_WHOLE. Refusing. Nothing was changed."
+    [ "$FP_ID" != "$TARGET_CONTAINER" ] || mm_fail "$1 reports the target container identifier ($TARGET_CONTAINER). Refusing. Nothing was changed."
+  fi
+  # A further guard: refuse any device whose size class matches the
   # 1 TB external data disk.
   [ "$FP_SIZE_GB" -lt 900 ] || mm_fail "$1 is ${FP_SIZE_GB} GB — the size class of the external data disk. Refusing to erase it. Nothing was changed."
   [ "$FP_SIZE_GB" -ge 16 ] || mm_fail "$1 is ${FP_SIZE_GB} GB; Monterey installer media needs a USB device of at least 16 GB. Nothing was changed."
@@ -68,7 +86,7 @@ if [ -z "$USB_DEVICE" ]; then
   echo "External disks visible to diskutil (read-only listing):"
   diskutil list external 2>/dev/null || diskutil list 2>/dev/null || true
   printf "Type the exact whole-disk USB device createinstallmedia may erase (for example /dev/disk3), anything else to stop: "
-  read -r USB_DEVICE || USB_DEVICE=""
+  IFS= read -r USB_DEVICE || USB_DEVICE=""
   case "$USB_DEVICE" in
     /dev/disk[0-9]*) : ;;
     *) mm_fail "No USB device named ('$USB_DEVICE'). Ambiguity is a STOP: name the exact whole-disk USB device (16-256 GB), or set MONTEREY_USB_DEVICE=/dev/diskN before running. Nothing was changed." ;;
@@ -117,23 +135,53 @@ resolve_usb_volume() {
 resolve_usb_volume
 echo "USB volume to erase: $USB_VOLUME on $USB_DEVICE"
 
-# Target volume collision check, before ARM.
-if [ -d "$TARGET_MOUNT" ]; then
+# Target volume check, before ARM. Layout inventory (mm_gates_ab)
+# classifies any existing Monterey volume; ambiguity already STOPped
+# there. Space route: verify the provisioned volume identity and
+# container, record it, and never addVolume. Legacy route: reuse a
+# Monterey volume in the Catalina container, or add it there when
+# none exists and that container meets the floor (gate above).
+VOLUME_EXISTS=0; VOLUME_CONTAINER="$CONTAINER"; VOLUME_ID=""
+if [ "$LAYOUT_OK" = 1 ]; then
+  case "$MON_ROUTE" in
+    own-container|catalina-container)
+      _minfo=$(diskutil info "$MON_VOLUME_ID" 2>/dev/null) || mm_fail "Monterey volume $MON_VOLUME_ID is in the layout but diskutil cannot read it. Refusing to use it. Nothing was changed."
+      _mcontainer=$(info_field "$_minfo" "APFS Container")
+      [ -z "$_mcontainer" ] || [ "$_mcontainer" = "$MON_CONTAINER" ] || mm_fail "Monterey volume $MON_VOLUME_ID reports APFS Container $_mcontainer, not $MON_CONTAINER from the layout inventory. Ambiguous — refusing. Nothing was changed."
+      VOLUME_EXISTS=1; VOLUME_CONTAINER="$MON_CONTAINER"; VOLUME_ID="$MON_VOLUME_ID"
+      if [ "$MON_ROUTE" = "own-container" ]; then
+        echo "Gate target-volume: PASS (Monterey volume $VOLUME_ID already provisioned by phase S in its own container $VOLUME_CONTAINER; phase B will reuse it and will not run addVolume)"
+      else
+        echo "Volume '$TARGET_VOLUME' ($VOLUME_ID) already exists in the Catalina container $VOLUME_CONTAINER — phase B will reuse it, not recreate it."
+      fi
+      ;;
+    none)
+      echo "No Monterey volume yet; phase B will add '$TARGET_VOLUME' to the Catalina container $CONTAINER after ARM (legacy same-container route)."
+      ;;
+    *)
+      mm_fail "Monterey volume state is ambiguous (route $MON_ROUTE, count $MON_COUNT). Refusing. Nothing was changed."
+      ;;
+  esac
+elif [ -d "$TARGET_MOUNT" ]; then
   _tinfo=$(diskutil info "$TARGET_MOUNT" 2>/dev/null) || mm_fail "A volume is mounted at $TARGET_MOUNT but diskutil cannot read it. Refusing. Nothing was changed."
   _tcontainer=$(info_field "$_tinfo" "APFS Container")
   [ "$_tcontainer" = "$CONTAINER" ] || mm_fail "A volume named '$TARGET_VOLUME' already exists in container ${_tcontainer:-unknown}, not the Catalina container $CONTAINER. Refusing to use it. Nothing was changed."
   echo "Volume '$TARGET_VOLUME' already exists in container $CONTAINER — phase B will reuse it, not recreate it."
-  VOLUME_EXISTS=1
-else
-  VOLUME_EXISTS=0
+  VOLUME_EXISTS=1; VOLUME_CONTAINER="$CONTAINER"
 fi
 
-echo "Phase A artifacts expected in $WORK_DIR (re-verified after ARM, before any write)."
-if ! mm_arm "install the Monterey installer app and OpenCore-Patcher.app, ERASE USB volume $USB_VOLUME on device $USB_DEVICE ($FP_MEDIA, ${FP_SIZE_GB} GB) as Monterey installer media, and add APFS volume '$TARGET_VOLUME' to container $CONTAINER. Internal High Sierra, Ubuntu, external1TB data, and the Catalina volume are not touched."; then
+echo "Phase A artifacts expected in $WORK_DIR on $STAGING_ROUTE (re-verified after ARM, before any write)."
+echo "Installer app will be staged at $INSTALLER_APP (installer -target $INSTALL_TARGET); OpenCore-Patcher.app at $OCLP_APP."
+if [ "$VOLUME_EXISTS" = 1 ]; then
+  VOLUME_PLAN="reuse the existing Monterey volume ${VOLUME_ID:-$TARGET_VOLUME} in container $VOLUME_CONTAINER (no addVolume)"
+else
+  VOLUME_PLAN="add APFS volume '$TARGET_VOLUME' to container $CONTAINER"
+fi
+if ! mm_arm "install the Monterey installer app to $INSTALLER_APP and OpenCore-Patcher.app to $OCLP_APP (staging route $STAGING_ROUTE), ERASE USB volume $USB_VOLUME on device $USB_DEVICE ($FP_MEDIA, ${FP_SIZE_GB} GB) as Monterey installer media, and $VOLUME_PLAN. Internal High Sierra, Ubuntu, and the Catalina volume are not touched; external1TB writes are the staged apps only on the space route."; then
   exit 0
 fi
 printf "Second confirmation: type the exact device identifier %s to authorize erasing it: " "$USB_DEVICE"
-read -r _confirm || _confirm=""
+IFS= read -r _confirm || _confirm=""
 [ "$_confirm" = "$USB_DEVICE" ] || mm_fail "Device confirmation did not match $USB_DEVICE. Nothing was changed."
 
 # --- Re-verify artifacts before any write ---
@@ -149,8 +197,8 @@ mm_verify_installer_signature "$INSTALLER_PKG"
 if [ -d "$INSTALLER_APP" ]; then
   echo "Pre-existing $INSTALLER_APP found; installing the pinned InstallAssistant.pkg over it (a pre-existing app never bypasses the pin)."
 fi
-echo "Installing pinned InstallAssistant.pkg (admin password prompt is expected) ..."
-sudo installer -pkg "$INSTALLER_PKG" -target / || mm_fail "InstallAssistant.pkg installation failed. No volume or media change was made."
+echo "Installing pinned InstallAssistant.pkg to $INSTALL_TARGET (admin password prompt is expected) ..."
+sudo installer -pkg "$INSTALLER_PKG" -target "$INSTALL_TARGET" || mm_fail "InstallAssistant.pkg installation failed. No volume or media change was made."
 [ -d "$INSTALLER_APP" ] || mm_fail "Installer app not present at $INSTALLER_APP after package install. STOP."
 case "$INSTALLER_APP" in
   *"/Install macOS Monterey.app") : ;;
@@ -179,8 +227,8 @@ echo "Gate installer-app: PASS ($INSTALLER_APP, version $INSTALLER_APP_VER = Mon
 if [ -d "$OCLP_APP" ]; then
   echo "Pre-existing $OCLP_APP found; installing the pinned OpenCore-Patcher.pkg over it (a pre-existing app never bypasses the pin)."
 fi
-echo "Installing pinned OpenCore-Patcher.pkg (admin password prompt is expected) ..."
-sudo installer -pkg "$OCLP_PKG" -target / || mm_fail "OpenCore-Patcher.pkg installation failed. Installer media was not created."
+echo "Installing pinned OpenCore-Patcher.pkg to $INSTALL_TARGET (admin password prompt is expected) ..."
+sudo installer -pkg "$OCLP_PKG" -target "$INSTALL_TARGET" || mm_fail "OpenCore-Patcher.pkg installation failed. Installer media was not created."
 [ -d "$OCLP_APP" ] || mm_fail "OpenCore-Patcher.app not present at $OCLP_APP after package install. STOP."
 OCLP_APP_VER=$(app_short_version "$OCLP_APP")
 [ "$OCLP_APP_VER" = "$OCLP_VERSION" ] || mm_fail "OpenCore-Patcher.app version is '${OCLP_APP_VER:-unreadable}', not the pinned $OCLP_VERSION. STOP — refusing to proceed with an unpinned OCLP app. No media was created."
@@ -197,22 +245,26 @@ sudo "$CREATEINSTALLMEDIA" --volume "$USB_VOLUME" --nointeraction || mm_fail "cr
 echo "Gate installer-media: PASS (createinstallmedia completed on $USB_DEVICE)"
 mm_state "PHASE_B_MEDIA_READY usb=$USB_DEVICE media=$FP_MEDIA size_bytes=$FP_SIZE_BYTES"
 
-# --- Add the Monterey APFS volume (never erase, never convert) ---
+# --- Ensure the Monterey APFS volume (never erase, never convert) ---
 if [ "$VOLUME_EXISTS" = 1 ]; then
-  echo "Reusing existing '$TARGET_VOLUME' volume in container $CONTAINER."
+  echo "Reusing existing '$TARGET_VOLUME' volume ${VOLUME_ID:-} in container $VOLUME_CONTAINER; addVolume is not run."
+  echo "Gate target-volume: PASS ('$TARGET_VOLUME' verified in $VOLUME_CONTAINER, route $SPACE_ROUTE)"
 else
   echo "Adding APFS volume '$TARGET_VOLUME' to container $CONTAINER ..."
   diskutil apfs addVolume "$CONTAINER" APFS "$TARGET_VOLUME" || mm_fail "Could not add APFS volume '$TARGET_VOLUME' to container $CONTAINER. Installer media is ready; no existing volume was changed."
+  VOLUME_CONTAINER="$CONTAINER"
   echo "Gate target-volume: PASS ('$TARGET_VOLUME' added to $CONTAINER)"
 fi
 
 # Record the external disk EFI partition identity for phase C. The
 # OpenCore EFI install itself is an OCLP GUI act (phase C); this
 # record is the fingerprint Justin matches in the OCLP disk picker.
-echo "Disk layout of boot whole disk $BOOT_WHOLE (for phase C EFI identification):"
-diskutil list "$BOOT_WHOLE" 2>/dev/null || true
-EFI_ID=$(diskutil list "$BOOT_WHOLE" 2>/dev/null | awk '/ EFI / {print $NF}' | head -1)
-echo "EFI partition on $BOOT_WHOLE: ${EFI_ID:-not found — STOP in phase C and report this}"
-mm_state "PHASE_B_READY container=$CONTAINER volume=$TARGET_VOLUME efi_partition=${EFI_ID:-unknown} boot_whole=$BOOT_WHOLE"
-echo "Phase B resolved: installer media ready, '$TARGET_VOLUME' volume ready, OpenCore-Patcher.app installed."
+EFI_WHOLE="$BOOT_WHOLE"
+[ "$LAYOUT_OK" = 1 ] && EFI_WHOLE="$EXT_WHOLE"
+echo "Disk layout of external whole disk $EFI_WHOLE (for phase C EFI identification):"
+diskutil list "$EFI_WHOLE" 2>/dev/null || true
+EFI_ID=$(diskutil list "$EFI_WHOLE" 2>/dev/null | awk '/ EFI / {print $NF}' | head -1)
+echo "EFI partition on $EFI_WHOLE: ${EFI_ID:-not found — STOP in phase C and report this}"
+mm_state "PHASE_B_READY container=$VOLUME_CONTAINER catalina_container=$CONTAINER volume=$TARGET_VOLUME volume_id=${VOLUME_ID:-unknown} space_route=$SPACE_ROUTE staging_route=$STAGING_ROUTE work_dir=\"$WORK_DIR\" installer_app=\"$INSTALLER_APP\" oclp_app=\"$OCLP_APP\" install_target=\"$INSTALL_TARGET\" efi_partition=${EFI_ID:-unknown} boot_whole=$BOOT_WHOLE external_whole=$EFI_WHOLE"
+echo "Phase B resolved: installer media ready, '$TARGET_VOLUME' volume ready, OpenCore-Patcher.app installed at $OCLP_APP."
 echo "Next: PHASE-C.md — your hands, screen by screen. Do not improvise past a stop condition."
