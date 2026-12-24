@@ -1,4 +1,4 @@
-# space.sh — 0.2.3 rig-layout inventory, space gate, staging plan.
+# space.sh — 0.2.4 rig-layout inventory, space gate, staging plan.
 # Sourced by lib/common.sh. Bash 3.2 / BSD clean.
 #
 # Rig reality (inventory read back 2026-12-20 02:04 EST; 0.2.0
@@ -50,6 +50,35 @@
 # diskutil apfs list must agree on the internal boot container,
 # its physical store on the internal disk, and the volume mounted
 # at /. Any disagreement is a layout STOP, not a guess.
+#
+# Conversion gate (0.2.4): rig evidence 2026-12-20 15:43 EST —
+# phase S 0.2.2 resizeStack wedged 3h20 in an Apple daemon wait
+# loop because external1TB CoreStorage encryption conversion was
+# incomplete (Converting (forward), 4%) and no gate read
+# Conversion Status. Controlled reboot cleared the wedge; the LV
+# shrink was committed, the PV shrink and APFS creation were not.
+# Phase S therefore requires Conversion Status Complete for the
+# external1TB logical volume family in the dry run AND again in
+# the pre-write fingerprint re-read. There is no override for
+# conversion; the backup OVERRIDE is a separate gate.
+#
+# Completion path (0.2.4): the exact partial state above (marker
+# present and bound, LV already shrunk to the about 849.5 GB
+# class, PV still unshrunk about 949.9 GB, LVG free space about
+# 100 GB, no Monterey partition, conversion Complete) is
+# completed with the documented resizePV verb, not a second
+# resizeStack: diskutil(8) resizePV resizes a physical volume,
+# states a PV cannot ordinarily shrink unless the LVG has free
+# space (e.g. by shrinking an overlying LV first — already
+# done), changes the partition below the PV, moves the
+# associated booter automatically, and optionally creates new
+# partitions filling the newly-freed space from format/name/size
+# triplets. resizeStack with the LV already at target size is
+# not used: its size argument is the new LV size, a no-change
+# LV resize may error, and it would re-enter the verb that
+# wedged. resizePV on this rig is not rig-proven; the completion
+# act is fail-closed with fingerprint, ARM, and read-back, and
+# any mismatch is a partial STOP with no retry.
 #
 # Staging: phases A and B run only after Monterey is provisioned,
 # and stage downloads and both apps on external1TB (work dir
@@ -210,7 +239,8 @@ mm_cs_records() {
           key == "Free Space" || key == "Index" || key == "Disk" || \
           key == "Size (Total)" || key == "LV Name" || \
           key == "Volume Name" || key == "Encryption Status" || \
-          key == "Encryption Type" || key == "Content Hint")
+          key == "Encryption Type" || key == "Content Hint" || \
+          key == "Conversion Status" || key == "Conversion Progress")
         print "CS|FIELD|" section "|" owner "|" key "|" value }'
 }
 
@@ -219,6 +249,23 @@ mm_space_state_completed() {
 }
 mm_space_state_partial() {
   [ -f "$STATE" ] && grep -q "SPACE_PHASE_PARTIAL" "$STATE" 2>/dev/null
+}
+
+mm_marker_field() { # $1 marker file, $2 key; prints value or nothing
+  [ -f "$1" ] || return 0
+  awk -v k="$2=" '{ for (i = 1; i <= NF; i++) if (index($i, k) == 1) { print substr($i, length(k) + 1); exit } }' "$1" 2>/dev/null
+}
+
+# Conversion gate (0.2.4). $1 = context phrase for the STOP line.
+# Requires the external1TB LVF Conversion Status to read exactly
+# Complete. Converting, unreadable, or any other value STOPs in
+# the dry run (and again pre-ARM), naming status and progress.
+# No override exists for this gate.
+mm_gate_conversion() {
+  if [ "${EXT_CONVERSION_STATUS:-}" != "Complete" ]; then
+    mm_fail "Gate conversion: STOP — external1TB CoreStorage encryption conversion is '${EXT_CONVERSION_STATUS:-unreadable}' (progress ${EXT_CONVERSION_PROGRESS:-unknown}), not Complete, $1. Resizing a CoreStorage stack whose encryption conversion is incomplete wedged phase S for 3h20 on this rig on 2026-12-20 (daemon wait loop, zero throughput, controlled reboot required); this gate exists so that cannot recur, and there is no override for it. Leave the volume unlocked on AC power, keep the machine awake (caffeinate -dimsu) and otherwise idle, and re-run phase S only when diskutil coreStorage list reports Conversion Status: Complete for external1TB. Conversion advances only while the volume is unlocked and the machine is awake; progress is whole percent. Nothing was changed."
+  fi
+  echo "Gate conversion: PASS (external1TB encryption conversion Complete, $1)"
 }
 
 mm_layout_inventory() {
@@ -230,6 +277,10 @@ mm_layout_inventory() {
   EXT_LV_ID=""; EXT_LV_UUID=""; EXT_LV_COUNT=0; EXT_LV_SIZE_BYTES=0
   EXT_PV_ID=""; EXT_PV_UUID=""; EXT_PV_INDEX=""; EXT_PV_SIZE_BYTES=0
   EXT_LVG_UUID=""; EXT_UUID=""; EXT_FS=""; EXT_LOCATION=""
+  EXT_CONVERSION_STATUS=""; EXT_CONVERSION_PROGRESS=""
+  EXT_LVG_FREE_BYTES=0; EXT_LVG_SIZE_BYTES=0
+  UBUNTU_CONVERSION_STATUS=""; UBUNTU_CONVERSION_PROGRESS=""
+  UBUNTU_LVG_FREE_BYTES=0
   EXT_FREE_BYTES=0; EXT_FREE_INFO_BYTES=0
   UBUNTU_LV_ID=""; UBUNTU_LV_UUID=""; UBUNTU_LV_COUNT=0
   UBUNTU_LV_SIZE_BYTES=0; UBUNTU_PV_ID=""; UBUNTU_PV_UUID=""
@@ -309,12 +360,14 @@ MMEOF
       CS)
         case "$_a" in
           LVG) G_UUID[$_ng]="$_b"; G_NAME[$_ng]=""; G_ENC[$_ng]=""
+               G_CONV[$_ng]=""; G_FREE[$_ng]=0; G_SIZE[$_ng]=0
                _ng=$(( _ng + 1 )) ;;
           PV) PV_LVG[$_npv]="$_b"; PV_UUID[$_npv]="$_c"
               PV_DISK[$_npv]=""; PV_SIZE[$_npv]=0; _npv=$(( _npv + 1 )) ;;
           LV) LV_LVG[$_nlv]="$_b"; LV_UUID[$_nlv]="$_c"
               LV_DISK[$_nlv]=""; LV_SIZE[$_nlv]=0; LV_NAME[$_nlv]=""
-              LV_VOLNAME[$_nlv]=""; _nlv=$(( _nlv + 1 )) ;;
+              LV_VOLNAME[$_nlv]=""; LV_PROG[$_nlv]=""
+              _nlv=$(( _nlv + 1 )) ;;
           FIELD)
             case "$_b:$_d" in
               LVG:Name)
@@ -325,6 +378,17 @@ MMEOF
                 _i=0; while [ "$_i" -lt "$_ng" ]; do
                   [ "${G_UUID[$_i]}" = "$_c" ] && G_ENC[$_i]="$_e"
                   _i=$(( _i + 1 )); done ;;
+              LVF:"Conversion Status")
+                _i=0; while [ "$_i" -lt "$_ng" ]; do
+                  [ "${G_UUID[$_i]}" = "$_c" ] && G_CONV[$_i]="$_e"
+                  _i=$(( _i + 1 )); done ;;
+              LVG:"Free Space"|LVG:Size)
+                _i=0; while [ "$_i" -lt "$_ng" ]; do
+                  if [ "${G_UUID[$_i]}" = "$_c" ]; then
+                    if [ "$_d" = "Free Space" ]; then G_FREE[$_i]=$(mm_bytes_in "$_e")
+                    else G_SIZE[$_i]=$(mm_bytes_in "$_e"); fi
+                  fi
+                  _i=$(( _i + 1 )); done ;;
               PV:Disk|PV:Size)
                 _i=0; while [ "$_i" -lt "$_npv" ]; do
                   if [ "${PV_UUID[$_i]}" = "$_c" ]; then
@@ -332,7 +396,7 @@ MMEOF
                     else PV_SIZE[$_i]=$(mm_bytes_in "$_e"); fi
                   fi
                   _i=$(( _i + 1 )); done ;;
-              LV:Disk|LV:"Size (Total)"|LV:"LV Name"|LV:"Volume Name")
+              LV:Disk|LV:"Size (Total)"|LV:"LV Name"|LV:"Volume Name"|LV:"Conversion Progress")
                 _i=0; while [ "$_i" -lt "$_nlv" ]; do
                   if [ "${LV_UUID[$_i]}" = "$_c" ]; then
                     case "$_d" in
@@ -340,6 +404,7 @@ MMEOF
                       "Size (Total)") LV_SIZE[$_i]=$(mm_bytes_in "$_e") ;;
                       "LV Name") LV_NAME[$_i]="$_e" ;;
                       "Volume Name") LV_VOLNAME[$_i]="$_e" ;;
+                      "Conversion Progress") LV_PROG[$_i]="$_e" ;;
                     esac
                   fi
                   _i=$(( _i + 1 )); done ;;
@@ -650,6 +715,23 @@ MMEOF
     LAYOUT_ERROR="CoreStorage encryption status is '${_ext_enc:-unknown}' (external1TB) and '${_ub_enc:-unknown}' (Ubuntu), expected Unlocked for both"
     return
   fi
+  _i=0
+  while [ "$_i" -lt "$_ng" ]; do
+    if [ "${G_UUID[$_i]}" = "$EXT_LVG_UUID" ]; then
+      EXT_CONVERSION_STATUS="${G_CONV[$_i]}"
+      EXT_LVG_FREE_BYTES="${G_FREE[$_i]}"; EXT_LVG_SIZE_BYTES="${G_SIZE[$_i]}"
+    fi
+    if [ "${G_UUID[$_i]}" = "$UBUNTU_LVG_UUID" ]; then
+      UBUNTU_CONVERSION_STATUS="${G_CONV[$_i]}"
+      UBUNTU_LVG_FREE_BYTES="${G_FREE[$_i]}"
+    fi
+    _i=$(( _i + 1 ))
+  done
+  EXT_CONVERSION_PROGRESS="${LV_PROG[$_ext_lv_slot_cs]}"
+  UBUNTU_CONVERSION_PROGRESS="${LV_PROG[$_ub_lv_slot_cs]}"
+  case "$EXT_LVG_FREE_BYTES" in ''|*[!0-9]*) EXT_LVG_FREE_BYTES=0 ;; esac
+  case "$EXT_LVG_SIZE_BYTES" in ''|*[!0-9]*) EXT_LVG_SIZE_BYTES=0 ;; esac
+  case "$UBUNTU_LVG_FREE_BYTES" in ''|*[!0-9]*) UBUNTU_LVG_FREE_BYTES=0 ;; esac
   if [ "${LV_VOLNAME[$_ext_lv_slot_cs]}" != "$EXTERNAL_VOLUME_NAME" ] || \
      [ "${LV_VOLNAME[$_ub_lv_slot_cs]}" != "$UBUNTU_VOLUME_NAME" ]; then
     LAYOUT_ERROR="CoreStorage volume names are '${LV_VOLNAME[$_ext_lv_slot_cs]}' and '${LV_VOLNAME[$_ub_lv_slot_cs]}', expected $EXTERNAL_VOLUME_NAME and $UBUNTU_VOLUME_NAME"
@@ -727,6 +809,8 @@ mm_layout_print() {
   echo "Layout order: ${ORDER_LINE:-unreadable}"
   echo "external1TB: logical volume ${EXT_LV_ID:-unknown} (UUID ${EXT_LV_UUID:-unknown}) on physical volume ${EXT_PV_ID:-unknown} (UUID ${EXT_PV_UUID:-unknown}, index ${EXT_PV_INDEX:-unknown}), ${EXT_FS:-unknown}, LV $(mm_gb_of "$EXT_LV_SIZE_BYTES") GB ($EXT_LV_SIZE_BYTES bytes), PV $(mm_gb_of "$EXT_PV_SIZE_BYTES") GB ($EXT_PV_SIZE_BYTES bytes), $(mm_gb_of "$EXT_FREE_BYTES") GB free by df ($EXT_FREE_BYTES bytes; diskutil info reports $EXT_FREE_INFO_BYTES bytes), location ${EXT_LOCATION:-unknown}, volume UUID ${EXT_UUID:-unknown}, mounted at $EXTERNAL_MOUNT"
   echo "Ubuntu: logical volume ${UBUNTU_LV_ID:-unknown} (UUID ${UBUNTU_LV_UUID:-unknown}) on physical volume ${UBUNTU_PV_ID:-unknown} (UUID ${UBUNTU_PV_UUID:-unknown}, index ${UBUNTU_PV_INDEX:-unknown}), LV $(mm_gb_of "$UBUNTU_LV_SIZE_BYTES") GB ($UBUNTU_LV_SIZE_BYTES bytes), PV $(mm_gb_of "$UBUNTU_PV_SIZE_BYTES") GB ($UBUNTU_PV_SIZE_BYTES bytes) — never touched"
+  echo "external1TB conversion: status ${EXT_CONVERSION_STATUS:-unreadable}, progress ${EXT_CONVERSION_PROGRESS:-unknown}; LVG free space $(mm_gb_of "$EXT_LVG_FREE_BYTES") GB ($EXT_LVG_FREE_BYTES bytes)"
+  echo "Ubuntu conversion: status ${UBUNTU_CONVERSION_STATUS:-unreadable}, progress ${UBUNTU_CONVERSION_PROGRESS:-unknown} — never touched"
   echo "Apple_Boot booter partitions: count $BOOTER_COUNT, sizes:${BOOTER_SIG:- none} — accounted, never written by name"
   if [ "$MON_COUNT" = 0 ]; then
     echo "Monterey volume: not provisioned"
@@ -736,7 +820,7 @@ mm_layout_print() {
 }
 
 mm_fingerprint() {
-  FINGERPRINT="$EXT_LV_ID|$EXT_LV_UUID|$EXT_PV_ID|$EXT_PV_UUID|$EXT_UUID|$EXT_LV_SIZE_BYTES|$EXT_PV_SIZE_BYTES|$EXT_WHOLE|$UBUNTU_LV_ID|$UBUNTU_LV_UUID|$UBUNTU_PV_ID|$UBUNTU_PV_UUID|$UBUNTU_LV_SIZE_BYTES|$UBUNTU_PV_SIZE_BYTES|$BOOT_CONTAINER|$BOOT_CEILING_BYTES|$INTERNAL_WHOLE|$INTERNAL_SIG|$BOOTER_COUNT|$BOOTER_SIG|$EXT_SEQUENCE"
+  FINGERPRINT="$EXT_LV_ID|$EXT_LV_UUID|$EXT_PV_ID|$EXT_PV_UUID|$EXT_UUID|$EXT_LV_SIZE_BYTES|$EXT_PV_SIZE_BYTES|$EXT_WHOLE|$UBUNTU_LV_ID|$UBUNTU_LV_UUID|$UBUNTU_PV_ID|$UBUNTU_PV_UUID|$UBUNTU_LV_SIZE_BYTES|$UBUNTU_PV_SIZE_BYTES|$BOOT_CONTAINER|$BOOT_CEILING_BYTES|$INTERNAL_WHOLE|$INTERNAL_SIG|$BOOTER_COUNT|$BOOTER_SIG|$EXT_SEQUENCE|$EXT_CONVERSION_STATUS|$EXT_LVG_FREE_BYTES"
 }
 
 mm_monterey_position_ok() {

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Gate tests for MontereyMigration 0.2.3 phases S/A/B/E/D + menu.
+# Gate tests for MontereyMigration 0.2.4 phases S/A/B/E/D + menu.
 # Stubbed macOS commands; fixture is the real rig inventory read
 # back 2026-12-20 02:04 EST (Catalina internal; external
 # CoreStorage stacks external1TB + Ubuntu with booters; no APFS
@@ -85,7 +85,19 @@ case "$1" in
     if [ "$2" = "list" ]; then [ -f "$STUB_STATE/apfs.txt" ] && cat "$STUB_STATE/apfs.txt"; exit 0; fi
     echo "$*" >> "$STUB_STATE/addvolume-calls"; exit 1 ;;
   coreStorage)
-    if [ "$2" = "list" ]; then [ -f "$STUB_STATE/cs.txt" ] && cat "$STUB_STATE/cs.txt"; exit 0; fi
+    if [ "$2" = "list" ]; then
+      if [ "${STUB_DRIFT_CONVERSION:-0}" = 1 ]; then
+        n=0; [ -f "$STUB_STATE/cs-count" ] && n=$(cat "$STUB_STATE/cs-count")
+        n=$(( n + 1 )); echo "$n" > "$STUB_STATE/cs-count"
+        if [ "$n" -gt 1 ]; then sed 's/Conversion Status:       Complete/Conversion Status:       Converting (forward)/' "$STUB_STATE/cs.txt"; exit 0; fi
+      fi
+      [ -f "$STUB_STATE/cs.txt" ] && cat "$STUB_STATE/cs.txt"; exit 0; fi
+    if [ "$2" = "resizePV" ]; then
+      echo "$*" >> "$STUB_STATE/resizepv-calls"
+      if [ -d "$STUB_STATE/after" ]; then cp -R "$STUB_STATE/after/." "$STUB_STATE/"; fi
+      if [ "${STUB_RESIZE_FAIL:-0}" = 1 ]; then echo "Error: stub resizePV failure" >&2; exit 1; fi
+      echo "Finished resizing"; exit 0
+    fi
     if [ "$2" = "resizeStack" ]; then
       echo "$*" >> "$STUB_STATE/resize-calls"
       if [ -d "$STUB_STATE/after" ]; then cp -R "$STUB_STATE/after/." "$STUB_STATE/"; fi
@@ -174,13 +186,13 @@ EOF
     MONTEREY_TEST_ADMIN="yes"
     MONTEREY_VOLUMES_DIR="$TMP/volumes"
   )
-  STUB_DRIFT=0; STUB_DRIFT_FREE=0; STUB_RESIZE_FAIL=0; STUB_SIGNER=good; STUB_HASH=good; STUB_OCLP_MODE=good
+  STUB_DRIFT=0; STUB_DRIFT_FREE=0; STUB_DRIFT_CONVERSION=0; STUB_RESIZE_FAIL=0; STUB_SIGNER=good; STUB_HASH=good; STUB_OCLP_MODE=good
 }
 
 run_phase() { # $1 script, $2 stdin
   printf '%s' "$2" | env -i PATH="$TMP/bin:/usr/bin:/bin" HOME="$TMP/home" \
     STUB_STATE="$TMP/stubstate" STUB_SIGNER="$STUB_SIGNER" STUB_HASH="$STUB_HASH" \
-    STUB_DRIFT="$STUB_DRIFT" STUB_DRIFT_FREE="$STUB_DRIFT_FREE" STUB_RESIZE_FAIL="$STUB_RESIZE_FAIL" \
+    STUB_DRIFT="$STUB_DRIFT" STUB_DRIFT_FREE="$STUB_DRIFT_FREE" STUB_DRIFT_CONVERSION="$STUB_DRIFT_CONVERSION" STUB_RESIZE_FAIL="$STUB_RESIZE_FAIL" \
     STUB_OCLP_MODE="$STUB_OCLP_MODE" \
     MONTEREY_STATE_DIR="$TMP/state" MONTEREY_WORK_DIR="$TMP/work" \
     MONTEREY_TARGET_MOUNT="$TMP/Monterey" \
@@ -202,7 +214,7 @@ write_plist() {
 # no-ubuntu|shrunk|mon-internal|dup-mon|post-lowfree|wrong-order|
 # renumbered|post-ubuntu-changed. F_EXT_FREE_KB overrides df free.
 fixture() {
-  F_DEST="$1" F_TMP="$TMP" F_STATE="${F_STATE:-pre}" python3 - <<'PYEOF'
+  F_DEST="$1" F_TMP="$TMP" F_STATE="${F_STATE:-pre}" F_EXT_CONVERSION="${F_EXT_CONVERSION:-Complete|-none-}" python3 - <<'PYEOF'
 import os, pathlib
 dest = pathlib.Path(os.environ["F_DEST"]); tmp = os.environ["F_TMP"]
 state = os.environ["F_STATE"]
@@ -227,11 +239,14 @@ U = dict(ext_lvg="11111111-2222-3333-4444-555555555555",
          ub_lv="66666666-7777-8888-9999-AAAAAAAAAAAA",
          vol="AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE")
 post = state in ("post1","post2","post-lowfree","wrong-order","post-ubuntu-changed")
+partial = state == "partial"
 ext_pv_b = 849900000000 if post or state=="shrunk" else 949900000000
-ext_lv_b = 849500000000 if post or state=="shrunk" else 949500000000
+ext_lv_b = 849500000000 if post or state=="shrunk" or partial else 949500000000
+ext_lvg_free_b = 100400000000 if partial else 400000000
+ext_conv = os.environ.get("F_EXT_CONVERSION", "Complete|-none-").split("|",1)
 ub_pv_b = 39900000000 if state=="post-ubuntu-changed" else 49900000000
 ub_lv_b = 39500000000 if state=="post-ubuntu-changed" else 49500000000
-ext_free_b = 724900000000 if post else 824900000000
+ext_free_b = 724900000000 if post or partial else 824900000000
 mon_free_b = 30000000000 if state=="post-lowfree" else 99000000000
 def gb(b): return f"{b/1e9:.1f} GB"
 L = []
@@ -345,13 +360,13 @@ if post or state == "dup-mon":
         A.append("    |   Name:                      Monterey (Case-insensitive)")
 (dest/"apfs.txt").write_text("\n".join(A)+"\n")
 # coreStorage list
-def stack(lvg, pv, lv, pv_disk, lv_disk, pv_b, lv_b, name):
+def stack(lvg, pv, lv, pv_disk, lv_disk, pv_b, lv_b, name, free_b=400000000, conv=("Complete","-none-")):
     return [f"+-- Logical Volume Group {lvg}",
             "    ====================================================",
             f"    Name:         {name}",
             "    Status:       Online",
             f"    Size:         {pv_b} B ({gb(pv_b)})",
-            "    Free Space:   400000000 B (400.0 MB)",
+            f"    Free Space:   {free_b} B ({gb(free_b)})",
             f"    +-< Physical Volume {pv}",
             "    |   ----------------------------------------------------",
             "    |   Index:    0",
@@ -362,15 +377,17 @@ def stack(lvg, pv, lv, pv_disk, lv_disk, pv_b, lv_b, name):
             "        ----------------------------------------------------",
             "        Encryption Status:       Unlocked",
             "        Encryption Type:         AES-XTS",
+            f"        Conversion Status:       {conv[0]}",
             f"        +-> Logical Volume {lv}",
             "            ----------------------------------------------------",
             f"            Disk:                  {lv_disk}",
             f"            LV Name:               {name}",
             f"            Volume Name:           {name}",
             f"            Size (Total):          {lv_b} B ({gb(lv_b)})",
+            f"            Conversion Progress:   {conv[1]}",
             "            Content Hint:          Apple_HFS"]
 C = ["CoreStorage logical volume groups (2 found)", ""]
-C += stack(U['ext_lvg'], U['ext_pv'], U['ext_lv'], ids['ext_pv'], ids['ext_lv'], ext_pv_b, ext_lv_b, "external1TB")
+C += stack(U['ext_lvg'], U['ext_pv'], U['ext_lv'], ids['ext_pv'], ids['ext_lv'], ext_pv_b, ext_lv_b, "external1TB", free_b=ext_lvg_free_b, conv=tuple(ext_conv))
 C.append("")
 if state != "no-ubuntu":
     C += stack(U['ub_lvg'], U['ub_pv'], U['ub_lv'], ids['ub_pv'], ids['ub_lv'], ub_pv_b, ub_lv_b, "Ubuntu")
@@ -597,7 +614,7 @@ OUT=$(run_phase Phase-S-Space.command "ARM
 check "S Monterey in internal container STOPs" "$([ $RC != 0 ] && contains 'internal Catalina container'; echo $?)"
 
 setup_case; F_STATE=pre fixture "$TMP/stubstate"
-echo "state=SPACE_PHASE_COMPLETED version=0.2.3" > "$TMP/state/state.txt"
+echo "state=SPACE_PHASE_COMPLETED version=0.2.4" > "$TMP/state/state.txt"
 OUT=$(run_phase Phase-S-Space.command "ARM
 "); RC=$?
 check "S completed-state guard STOPs second shrink" "$([ $RC != 0 ] && contains 'Refusing a second shrink'; echo $?)"
@@ -607,6 +624,49 @@ touch "$TMP/state/space-phase.marker"
 OUT=$(run_phase Phase-S-Space.command "ARM
 "); RC=$?
 check "S marker guard STOPs second shrink" "$([ $RC != 0 ] && contains 'previous run stopped mid-surgery'; echo $?)"
+
+# 0.2.4 conversion gate + completion fixtures. Rig evidence
+# 2026-12-20 15:43 EST: resizeStack wedged 3h20 with conversion
+# Converting (forward) 4%; reboot left LV shrunk, PV unshrunk,
+# marker bound. Marker helper writes the bound partial marker.
+write_partial_marker() {
+  printf 'started fixture version=0.2.2 ext_lv=disk5 ext_lv_uuid=33333333-4444-5555-6666-777777777777 ext_pv=disk2s2 ext_pv_uuid=22222222-3333-4444-5555-666666666666 ext_vol_uuid=AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE ext_whole=disk2 orig_lv_bytes=949500000000 orig_pv_bytes=949900000000 planned_cmd_sha256=fixture planned_cmd=\"diskutil coreStorage resizeStack fixture\"\n' > "$TMP/state/space-phase.marker"
+  echo "state=SPACE_PHASE_STARTED ext_lv=disk5 version=0.2.2" > "$TMP/state/state.txt"
+}
+setup_case; F_EXT_CONVERSION='Converting (forward)|4%' F_STATE=pre fixture "$TMP/stubstate"
+OUT=$(run_phase Phase-S-Space.command ""); RC=$?
+check "S conversion Converting 4% STOPs in dry run, no ARM offered" "$([ $RC != 0 ] && contains 'Gate conversion: STOP' && contains 'Converting (forward)' && contains 'progress 4%' && contains 'no override' && not_contains 'Type ARM to proceed' && [ ! -f "$TMP/stubstate/resize-calls" ]; echo $?)"
+setup_case; F_EXT_CONVERSION='Converting (forward)|96%' F_STATE=partial fixture "$TMP/stubstate"; write_partial_marker
+OUT=$(run_phase Phase-S-Space.command ""); RC=$?
+check "S partial + conversion incomplete STOPs, no completion ARM" "$([ $RC != 0 ] && contains 'Partial space state detected' && contains 'Gate conversion: STOP' && contains 'progress 96%' && not_contains 'Type ARM to proceed' && [ ! -f "$TMP/stubstate/resizepv-calls" ] && [ -f "$TMP/state/space-phase.marker" ]; echo $?)"
+setup_case; F_STATE=partial fixture "$TMP/stubstate"; write_partial_marker
+OUT=$(run_phase Phase-S-Space.command "no
+"); RC=$?
+check "S partial + conversion Complete dry-run decline shows exact resizePV" "$([ $RC = 0 ] && contains 'Gate conversion: PASS' && contains 'diskutil coreStorage resizePV 22222222-3333-4444-5555-666666666666 849900000000B APFS Monterey 0b' && contains 'Mechanism uncertainty' && not_contains 'PARTITION SURGERY' && [ -f "$TMP/state/space-phase.marker" ]; echo $?)"
+setup_case; F_STATE=partial fixture "$TMP/stubstate"; fixture_after post1; write_partial_marker
+OUT=$(run_phase Phase-S-Space.command "ARM
+"); RC=$?
+check "S partial completion armed resizePV read-back PASS, marker removed" "$([ $RC = 0 ] && contains 'Gate space-readback: PASS' && contains 'completion resizePV' && contains 'Phase S resolved' && grep -q 'coreStorage resizePV' "$TMP/stubstate/resizepv-calls" && [ ! -f "$TMP/stubstate/resize-calls" ] && [ ! -f "$TMP/state/space-phase.marker" ]; echo $?)"
+setup_case; F_STATE=partial fixture "$TMP/stubstate"; write_partial_marker; STUB_RESIZE_FAIL=1
+OUT=$(run_phase Phase-S-Space.command "ARM
+"); RC=$?
+check "S completion resizePV failure no-change, marker left" "$([ $RC != 0 ] && contains 'read-back proves nothing changed' && contains 'Marker and partial state left intact' && [ -f "$TMP/state/space-phase.marker" ]; echo $?)"
+setup_case; F_STATE=partial fixture "$TMP/stubstate"; fixture_after post-ubuntu-changed; write_partial_marker
+OUT=$(run_phase Phase-S-Space.command "ARM
+"); RC=$?
+check "S completion read-back Ubuntu mismatch partial STOP, marker left" "$([ $RC != 0 ] && contains 'Read-back mismatch after completion surgery' && contains 'Ubuntu PV size' && [ -f "$TMP/state/space-phase.marker" ]; echo $?)"
+setup_case; F_STATE=partial fixture "$TMP/stubstate"; write_partial_marker
+sed -i.bak 's/33333333-4444/33333333-9999/' "$TMP/state/space-phase.marker"
+OUT=$(run_phase Phase-S-Space.command ""); RC=$?
+check "S partial marker UUID mismatch STOPs, no completion" "$([ $RC != 0 ] && contains 'previous run stopped mid-surgery' && not_contains 'Planned completion command' && [ ! -f "$TMP/stubstate/resizepv-calls" ]; echo $?)"
+setup_case; F_STATE=partial fixture "$TMP/stubstate"
+OUT=$(run_phase Phase-S-Space.command ""); RC=$?
+check "S partial sizes without marker STOPs shrunk class" "$([ $RC != 0 ] && contains 'already in the about 849.5 GB shrunk class' && [ ! -f "$TMP/stubstate/resizepv-calls" ]; echo $?)"
+setup_case; F_STATE=pre fixture "$TMP/stubstate"; STUB_DRIFT_CONVERSION=1
+OUT=$(run_phase Phase-S-Space.command "ARM
+"); RC=$?
+check "S conversion drift pre-ARM STOPs, no resize" "$([ $RC != 0 ] && contains 'Gate conversion: STOP' && contains 'pre-write fingerprint re-read' && [ ! -f "$TMP/stubstate/resize-calls" ]; echo $?)"
+
 
 # 0.2.2 writability fixtures: rig evidence 2026-12-20 13:44 EST
 # (external1TB root permission-denied after ARM+OVERRIDE in
@@ -1046,8 +1106,8 @@ check "phase B build passes both disable flags" "$([ "$OUT" -ge 2 ]; echo $?)"
 OUT=$(grep -rn -i 'right-click' "$BASE/monterey-migration" || true)
 check "no right-click GUI step in shipped tree" "$([ -z "$OUT" ]; echo $?)"
 
-if [ -f "$BASE/MontereyMigration-0.2.3.zip" ]; then
-  OUT=$(python3 - "$BASE/MontereyMigration-0.2.3.zip" <<'PYEOF'
+if [ -f "$BASE/MontereyMigration-0.2.4.zip" ]; then
+  OUT=$(python3 - "$BASE/MontereyMigration-0.2.4.zip" <<'PYEOF'
 import sys, zipfile
 names = zipfile.ZipFile(sys.argv[1]).namelist()
 need = ["Phase-S-Space.command","Phase-A-Fetch-Verify.command","Phase-B-Installer-Media.command",
@@ -1085,10 +1145,10 @@ echo owner > "$TMP/external1TB/MontereyMigrationWork/owner.txt"
 OUT=$(run_phase Phase-A-Fetch-Verify.command ""); RC=$?
 check "content-invalid cand1 falls back to Academy route" "$([ $RC = 0 ] && contains 'AcademyCatalinaUpgrade/MontereyMigrationWork'; echo $?)"
 
-# ---------- Identity + mapping (0.2.3, AGENTS.md identity gate) ----------
+# ---------- Identity + mapping (0.2.4, AGENTS.md identity gate) ----------
 # Assertions run against the assembled zip bytes, not the source tree.
-if [ -f "$BASE/MontereyMigration-0.2.3.zip" ]; then
-  OUT=$(python3 - "$BASE/MontereyMigration-0.2.3.zip" <<'PYEOF'
+if [ -f "$BASE/MontereyMigration-0.2.4.zip" ]; then
+  OUT=$(python3 - "$BASE/MontereyMigration-0.2.4.zip" <<'PYEOF'
 import plistlib, struct, sys, zipfile
 z = zipfile.ZipFile(sys.argv[1])
 names = z.namelist()
@@ -1098,17 +1158,17 @@ def ok(label, cond):
 roots = sorted({n.split("/")[0] for n in names})
 ok("single bundle root MontereyMigration.app", roots == ["MontereyMigration.app"])
 pl = plistlib.loads(z.read("MontereyMigration.app/Contents/Info.plist"))
-ok("CFBundleVersion 0.2.3", pl.get("CFBundleVersion") == "0.2.3")
-ok("CFBundleShortVersionString 0.2.3", pl.get("CFBundleShortVersionString") == "0.2.3")
-ok("both version strings equal catalogue 0.2.3",
-   pl.get("CFBundleVersion") == pl.get("CFBundleShortVersionString") == "0.2.3")
+ok("CFBundleVersion 0.2.4", pl.get("CFBundleVersion") == "0.2.4")
+ok("CFBundleShortVersionString 0.2.4", pl.get("CFBundleShortVersionString") == "0.2.4")
+ok("both version strings equal catalogue 0.2.4",
+   pl.get("CFBundleVersion") == pl.get("CFBundleShortVersionString") == "0.2.4")
 ok("Name=Display=macOS Monterey Migration",
    pl.get("CFBundleName") == pl.get("CFBundleDisplayName") == "macOS Monterey Migration")
 ok("bundleId mapping", pl.get("CFBundleIdentifier") ==
    "com.detroitautomationacademy.monterey-migration")
 ok("executable name mapping", pl.get("CFBundleExecutable") == "MontereyMigration")
-ok("GetInfo product identity 0.2.3",
-   "macOS Monterey Migration 0.2.3" in pl.get("CFBundleGetInfoString", ""))
+ok("GetInfo product identity 0.2.4",
+   "macOS Monterey Migration 0.2.4" in pl.get("CFBundleGetInfoString", ""))
 ok("floor 10.15.0", pl.get("LSMinimumSystemVersion") == "10.15.0")
 ok("no runtime version in identity keys",
    not any("17.0" in str(v) or "Terminal" in str(v) or "bash" in str(v)
@@ -1138,15 +1198,15 @@ ok("launcher opens Terminal with menu command",
    b"/usr/bin/open" in exe and b"Terminal" in exe
    and b"/Contents/Resources/MontereyMigration.command" in exe)
 ok("launcher carries no bash identity", b"/bin/bash" not in exe and b"#!/bin" not in exe)
-ok("launcher version ident 0.2.3", b"MontereyMigration 0.2.3" in exe)
+ok("launcher version ident 0.2.4", b"MontereyMigration 0.2.4" in exe)
 mode = info[exe_name].external_attr >> 16
 ok("launcher exec bits in zip", mode & 0o111 == 0o111)
 menu = z.read("MontereyMigration.app/Contents/Resources/MontereyMigration.command").decode()
-ok("menu banner 0.2.3", "MontereyMigration 0.2.3" in menu)
+ok("menu banner 0.2.4", "MontereyMigration 0.2.4" in menu)
 common = z.read("MontereyMigration.app/Contents/Resources/lib/common.sh").decode()
-ok("MM_VERSION 0.2.3 in artifact", 'MM_VERSION="0.2.3"' in common)
+ok("MM_VERSION 0.2.4 in artifact", 'MM_VERSION="0.2.4"' in common)
 readme = z.read("MontereyMigration.app/Contents/Resources/README.md").decode()
-ok("README 0.2.3 in artifact", "(0.2.3, testing)" in readme)
+ok("README 0.2.4 in artifact", "(0.2.4, testing)" in readme)
 ok("dest mapping /Applications/MontereyMigration.app",
    roots == ["MontereyMigration.app"])
 PYEOF
