@@ -1,4 +1,4 @@
-# common.sh — shared gates for MontereyMigration phases S/A/B/E/D (0.2.4).
+# common.sh — shared gates for MontereyMigration phases S/A/B/E/D (0.2.5).
 # Bash 3.2 compatible (stock macOS). Sourced, never executed directly.
 # Test hooks (off-machine gate tests only): MONTEREY_TEST_MODEL,
 # MONTEREY_TEST_OS_VERSION, MONTEREY_TEST_OS_BUILD,
@@ -43,7 +43,7 @@ if [ "$MM_TEST_MODE" != 1 ]; then
     MONTEREY_TEST_UNREADABLE
 fi
 
-MM_VERSION="0.2.4"
+MM_VERSION="0.2.5"
 EXPECTED_MODEL="MacBookAir5,2"
 TARGET_OS="12.7.6"
 TARGET_BUILD="21H1320"
@@ -429,8 +429,14 @@ mm_verify_oclp_signature() { # $1 pkg path
   _sig=$(pkgutil --check-signature "$1" 2>&1) || mm_fail "pkgutil --check-signature failed for OpenCore-Patcher.pkg. Output: $_sig STOP — signature unverifiable, refusing to use it."
   printf '%s\n' "$_sig"
   printf '%s' "$_sig" | grep -qF "$OCLP_SIGNER" || mm_fail "OpenCore-Patcher.pkg signer does not match the pinned '$OCLP_SIGNER'. STOP — refusing to use it; no alternative will be searched for."
-  printf '%s' "$_sig" | grep -qi "notariz" || mm_fail "OpenCore-Patcher.pkg signature output does not state notarization. STOP — refusing to use it."
-  echo "Gate OCLP-signature: PASS (signer and notarization match PIN.md)"
+  # Catalina pkgutil prints no notarization line (rig evidence
+  # 2026-12-24); notarization is read from spctl, which on the rig
+  # returned "accepted / source=Notarized Developer ID".
+  _spctl=$(spctl --assess --type install -v "$1" 2>&1) || mm_fail "spctl assessment failed for OpenCore-Patcher.pkg. Output: $_spctl STOP — notarization unverifiable, refusing to use it."
+  printf '%s\n' "$_spctl"
+  printf '%s' "$_spctl" | grep -q "accepted" || mm_fail "OpenCore-Patcher.pkg spctl assessment does not state accepted. Output: $_spctl STOP — refusing to use it."
+  printf '%s' "$_spctl" | grep -qF "Notarized Developer ID" || mm_fail "OpenCore-Patcher.pkg spctl assessment does not state Notarized Developer ID. Output: $_spctl STOP — refusing to use it."
+  echo "Gate OCLP-signature: PASS (signer matches PIN.md; spctl accepted, Notarized Developer ID)"
 }
 
 # Apple installer package signature gate.

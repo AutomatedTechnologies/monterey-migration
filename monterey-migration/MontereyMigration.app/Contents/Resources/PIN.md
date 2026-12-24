@@ -1,8 +1,7 @@
 # PIN — runtime-fetched artifacts (never redistributed)
 
-Package version 0.2.4 (2026-12-20, conversion gate + resizePV
-completion remedy; pins unchanged, phase S behaviour changed
-as the README records). Pins below
+Package version 0.2.5 (2026-12-24, spctl notarization-gate
+remedy; pins unchanged, signature gate changed as below). Pins below
 are unchanged from 0.1.0/0.2.0; phases S, C, and D fetch nothing.
 Pinned 2026-12-19 from researcher-verified primary sources. The
 phase scripts enforce every pin at runtime on the rig. A mismatch
@@ -18,8 +17,11 @@ is a STOP; no alternative artifact is searched for, ever.
 - Signer, third-party reported: Developer ID Installer: Mykola
   Grymalyuk (S74BDJXQMD), notarized. Because this is reported
   rather than rig-verified, phases A, B, and E gate on
-  `pkgutil --check-signature` at runtime and STOP if the signer
-  or notarization does not match.
+  `pkgutil --check-signature` (signer) and
+  `spctl --assess --type install -v` (accepted, Notarized
+  Developer ID) at runtime and STOP on any mismatch.
+  Catalina pkgutil prints no notarization line; rig-verified
+  2026-12-24 (0.2.5 remedy).
 - What the package installs (OCLP 2.5.1 source,
   ci_tooling/build_modules/package.py): the app at
   `Library/Application Support/Dortania/OpenCore-Patcher.app`

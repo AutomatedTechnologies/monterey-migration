@@ -11,7 +11,7 @@ jobs:
         run: |
           out=$(printf '\n' | bash monterey-migration/MontereyMigration.app/Contents/Resources/MontereyMigration.command)
           echo "$out"
-          echo "$out" | grep -q "MontereyMigration 0.2.4"
+          echo "$out" | grep -q "MontereyMigration 0.2.5"
           echo "$out" | grep -q "No phase chosen"
       - name: Execute shipped phase S dry run (must STOP fail-closed on CI hardware)
         run: |
@@ -20,6 +20,13 @@ jobs:
           echo "$out"
           echo "$out" | grep -q "phase S"
           echo "$out" | grep -Eq "STOP|Gate"
+      - name: Execute shipped phase A dry run (must STOP fail-closed on CI hardware)
+        run: |
+          set +e
+          out=$(printf 'n\n' | bash monterey-migration/MontereyMigration.app/Contents/Resources/Phase-A-Fetch-Verify.command 2>&1)
+          echo "$out"
+          echo "$out" | grep -q "phase A"
+          echo "$out" | grep -Eq "STOP|Gate"
       - name: Identity assertions on bundle bytes
         run: |
           python3 - <<'PY'
@@ -27,10 +34,10 @@ jobs:
           p = plistlib.load(open("monterey-migration/MontereyMigration.app/Contents/Info.plist","rb"))
           assert p["CFBundleName"] == "macOS Monterey Migration", p
           assert p["CFBundleDisplayName"] == "macOS Monterey Migration"
-          assert p["CFBundleVersion"] == p["CFBundleShortVersionString"] == "0.2.4"
+          assert p["CFBundleVersion"] == p["CFBundleShortVersionString"] == "0.2.5"
           assert p["CFBundleIdentifier"] == "com.detroitautomationacademy.monterey-migration"
-          assert "0.2.4" in p["CFBundleGetInfoString"]
+          assert "0.2.5" in p["CFBundleGetInfoString"]
           exe = open("monterey-migration/MontereyMigration.app/Contents/MacOS/MontereyMigration","rb").read()
-          assert b"MontereyMigration 0.2.4" in exe
+          assert b"MontereyMigration 0.2.5" in exe
           print("identity PASS")
           PY

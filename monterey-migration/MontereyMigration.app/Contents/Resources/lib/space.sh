@@ -1,4 +1,4 @@
-# space.sh — 0.2.4 rig-layout inventory, space gate, staging plan.
+# space.sh — 0.2.5 rig-layout inventory, space gate, staging plan.
 # Sourced by lib/common.sh. Bash 3.2 / BSD clean.
 #
 # Rig reality (inventory read back 2026-12-20 02:04 EST; 0.2.0
@@ -51,7 +51,7 @@
 # its physical store on the internal disk, and the volume mounted
 # at /. Any disagreement is a layout STOP, not a guess.
 #
-# Conversion gate (0.2.4): rig evidence 2026-12-20 15:43 EST —
+# Conversion gate (0.2.5): rig evidence 2026-12-20 15:43 EST —
 # phase S 0.2.2 resizeStack wedged 3h20 in an Apple daemon wait
 # loop because external1TB CoreStorage encryption conversion was
 # incomplete (Converting (forward), 4%) and no gate read
@@ -62,7 +62,7 @@
 # the pre-write fingerprint re-read. There is no override for
 # conversion; the backup OVERRIDE is a separate gate.
 #
-# Completion path (0.2.4): the exact partial state above (marker
+# Completion path (0.2.5): the exact partial state above (marker
 # present and bound, LV already shrunk to the about 849.5 GB
 # class, PV still unshrunk about 949.9 GB, LVG free space about
 # 100 GB, no Monterey partition, conversion Complete) is
@@ -256,7 +256,7 @@ mm_marker_field() { # $1 marker file, $2 key; prints value or nothing
   awk -v k="$2=" '{ for (i = 1; i <= NF; i++) if (index($i, k) == 1) { print substr($i, length(k) + 1); exit } }' "$1" 2>/dev/null
 }
 
-# Conversion gate (0.2.4). $1 = context phrase for the STOP line.
+# Conversion gate (0.2.5). $1 = context phrase for the STOP line.
 # Requires the external1TB LVF Conversion Status to read exactly
 # Complete. Converting, unreadable, or any other value STOPs in
 # the dry run (and again pre-ARM), naming status and progress.

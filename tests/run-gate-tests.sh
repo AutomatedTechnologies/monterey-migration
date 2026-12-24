@@ -1,5 +1,5 @@
 #!/bin/bash
-# Gate tests for MontereyMigration 0.2.4 phases S/A/B/E/D + menu.
+# Gate tests for MontereyMigration 0.2.5 phases S/A/B/E/D + menu.
 # Stubbed macOS commands; fixture is the real rig inventory read
 # back 2026-12-20 02:04 EST (Catalina internal; external
 # CoreStorage stacks external1TB + Ubuntu with booters; no APFS
@@ -23,12 +23,24 @@ if [ "${STUB_SIGNER:-good}" = "bad" ]; then
 fi
 case "$2" in
   *OpenCore*) echo "Status: signed by a developer certificate issued by Apple for distribution"
-    echo "Notarization: trusted by the Apple notary service"
     echo "Certificate Chain: Developer ID Installer: Mykola Grymalyuk (S74BDJXQMD)" ;;
   *) echo "Status: signed by Apple Software Signing"
     echo "Certificate Chain: Software Signing, Apple Code Signing Certification Authority, Apple Root CA" ;;
 esac
 EOF
+  cat > "$TMP/bin/spctl" <<'EOF'
+#!/bin/bash
+# Rig-verbatim 2026-12-24: accepted / source=Notarized Developer ID
+if [ "${STUB_SPCTL:-good}" = "bad" ]; then
+  echo "$4: rejected" >&2
+  echo "source=no usable signature" >&2
+  exit 3
+fi
+echo "$4: accepted" >&2
+echo "source=Notarized Developer ID" >&2
+exit 0
+EOF
+  chmod +x "$TMP/bin/spctl"
   cat > "$TMP/bin/shasum" <<'EOF'
 #!/bin/bash
 # Pinned pkgs return pinned hashes; everything else hashes for real
@@ -186,14 +198,14 @@ EOF
     MONTEREY_TEST_ADMIN="yes"
     MONTEREY_VOLUMES_DIR="$TMP/volumes"
   )
-  STUB_DRIFT=0; STUB_DRIFT_FREE=0; STUB_DRIFT_CONVERSION=0; STUB_RESIZE_FAIL=0; STUB_SIGNER=good; STUB_HASH=good; STUB_OCLP_MODE=good
+  STUB_DRIFT=0; STUB_DRIFT_FREE=0; STUB_DRIFT_CONVERSION=0; STUB_RESIZE_FAIL=0; STUB_SIGNER=good; STUB_HASH=good; STUB_OCLP_MODE=good; STUB_SPCTL=good
 }
 
 run_phase() { # $1 script, $2 stdin
   printf '%s' "$2" | env -i PATH="$TMP/bin:/usr/bin:/bin" HOME="$TMP/home" \
     STUB_STATE="$TMP/stubstate" STUB_SIGNER="$STUB_SIGNER" STUB_HASH="$STUB_HASH" \
     STUB_DRIFT="$STUB_DRIFT" STUB_DRIFT_FREE="$STUB_DRIFT_FREE" STUB_DRIFT_CONVERSION="$STUB_DRIFT_CONVERSION" STUB_RESIZE_FAIL="$STUB_RESIZE_FAIL" \
-    STUB_OCLP_MODE="$STUB_OCLP_MODE" \
+    STUB_OCLP_MODE="$STUB_OCLP_MODE" STUB_SPCTL="$STUB_SPCTL" \
     MONTEREY_STATE_DIR="$TMP/state" MONTEREY_WORK_DIR="$TMP/work" \
     MONTEREY_TARGET_MOUNT="$TMP/Monterey" \
     "${EXTRA[@]}" bash "$RES/$1" 2>&1
@@ -614,7 +626,7 @@ OUT=$(run_phase Phase-S-Space.command "ARM
 check "S Monterey in internal container STOPs" "$([ $RC != 0 ] && contains 'internal Catalina container'; echo $?)"
 
 setup_case; F_STATE=pre fixture "$TMP/stubstate"
-echo "state=SPACE_PHASE_COMPLETED version=0.2.4" > "$TMP/state/state.txt"
+echo "state=SPACE_PHASE_COMPLETED version=0.2.5" > "$TMP/state/state.txt"
 OUT=$(run_phase Phase-S-Space.command "ARM
 "); RC=$?
 check "S completed-state guard STOPs second shrink" "$([ $RC != 0 ] && contains 'Refusing a second shrink'; echo $?)"
@@ -625,7 +637,7 @@ OUT=$(run_phase Phase-S-Space.command "ARM
 "); RC=$?
 check "S marker guard STOPs second shrink" "$([ $RC != 0 ] && contains 'previous run stopped mid-surgery'; echo $?)"
 
-# 0.2.4 conversion gate + completion fixtures. Rig evidence
+# 0.2.5 conversion gate + completion fixtures. Rig evidence
 # 2026-12-20 15:43 EST: resizeStack wedged 3h20 with conversion
 # Converting (forward) 4%; reboot left LV shrunk, PV unshrunk,
 # marker bound. Marker helper writes the bound partial marker.
@@ -857,6 +869,15 @@ STUB_SIGNER=bad
 OUT=$(run_phase Phase-A-Fetch-Verify.command "ARM
 "); RC=$?
 check "A signer mismatch STOPs" "$([ $RC != 0 ] && contains 'signer does not match'; echo $?)"
+
+setup_case; F_STATE=post1 fixture "$TMP/stubstate"
+mkdir -p "$TMP/external1TB/MontereyMigrationWork"
+sparse "$TMP/external1TB/MontereyMigrationWork/OpenCore-Patcher.pkg" 738123145
+sparse "$TMP/external1TB/MontereyMigrationWork/InstallAssistant.pkg" 12409187001
+STUB_SPCTL=bad
+OUT=$(run_phase Phase-A-Fetch-Verify.command "ARM
+"); RC=$?
+check "A spctl rejected STOPs (0.2.5 regression)" "$([ $RC != 0 ] && contains 'notarization unverifiable'; echo $?)"
 
 setup_case; F_STATE=post1 fixture "$TMP/stubstate"; echo 10000000 > "$TMP/stubstate/df-free-kb"
 OUT=$(run_phase Phase-A-Fetch-Verify.command "ARM
@@ -1106,8 +1127,8 @@ check "phase B build passes both disable flags" "$([ "$OUT" -ge 2 ]; echo $?)"
 OUT=$(grep -rn -i 'right-click' "$BASE/monterey-migration" || true)
 check "no right-click GUI step in shipped tree" "$([ -z "$OUT" ]; echo $?)"
 
-if [ -f "$BASE/MontereyMigration-0.2.4.zip" ]; then
-  OUT=$(python3 - "$BASE/MontereyMigration-0.2.4.zip" <<'PYEOF'
+if [ -f "$BASE/MontereyMigration-0.2.5.zip" ]; then
+  OUT=$(python3 - "$BASE/MontereyMigration-0.2.5.zip" <<'PYEOF'
 import sys, zipfile
 names = zipfile.ZipFile(sys.argv[1]).namelist()
 need = ["Phase-S-Space.command","Phase-A-Fetch-Verify.command","Phase-B-Installer-Media.command",
@@ -1145,10 +1166,10 @@ echo owner > "$TMP/external1TB/MontereyMigrationWork/owner.txt"
 OUT=$(run_phase Phase-A-Fetch-Verify.command ""); RC=$?
 check "content-invalid cand1 falls back to Academy route" "$([ $RC = 0 ] && contains 'AcademyCatalinaUpgrade/MontereyMigrationWork'; echo $?)"
 
-# ---------- Identity + mapping (0.2.4, AGENTS.md identity gate) ----------
+# ---------- Identity + mapping (0.2.5, AGENTS.md identity gate) ----------
 # Assertions run against the assembled zip bytes, not the source tree.
-if [ -f "$BASE/MontereyMigration-0.2.4.zip" ]; then
-  OUT=$(python3 - "$BASE/MontereyMigration-0.2.4.zip" <<'PYEOF'
+if [ -f "$BASE/MontereyMigration-0.2.5.zip" ]; then
+  OUT=$(python3 - "$BASE/MontereyMigration-0.2.5.zip" <<'PYEOF'
 import plistlib, struct, sys, zipfile
 z = zipfile.ZipFile(sys.argv[1])
 names = z.namelist()
@@ -1158,17 +1179,17 @@ def ok(label, cond):
 roots = sorted({n.split("/")[0] for n in names})
 ok("single bundle root MontereyMigration.app", roots == ["MontereyMigration.app"])
 pl = plistlib.loads(z.read("MontereyMigration.app/Contents/Info.plist"))
-ok("CFBundleVersion 0.2.4", pl.get("CFBundleVersion") == "0.2.4")
-ok("CFBundleShortVersionString 0.2.4", pl.get("CFBundleShortVersionString") == "0.2.4")
-ok("both version strings equal catalogue 0.2.4",
-   pl.get("CFBundleVersion") == pl.get("CFBundleShortVersionString") == "0.2.4")
+ok("CFBundleVersion 0.2.5", pl.get("CFBundleVersion") == "0.2.5")
+ok("CFBundleShortVersionString 0.2.5", pl.get("CFBundleShortVersionString") == "0.2.5")
+ok("both version strings equal catalogue 0.2.5",
+   pl.get("CFBundleVersion") == pl.get("CFBundleShortVersionString") == "0.2.5")
 ok("Name=Display=macOS Monterey Migration",
    pl.get("CFBundleName") == pl.get("CFBundleDisplayName") == "macOS Monterey Migration")
 ok("bundleId mapping", pl.get("CFBundleIdentifier") ==
    "com.detroitautomationacademy.monterey-migration")
 ok("executable name mapping", pl.get("CFBundleExecutable") == "MontereyMigration")
-ok("GetInfo product identity 0.2.4",
-   "macOS Monterey Migration 0.2.4" in pl.get("CFBundleGetInfoString", ""))
+ok("GetInfo product identity 0.2.5",
+   "macOS Monterey Migration 0.2.5" in pl.get("CFBundleGetInfoString", ""))
 ok("floor 10.15.0", pl.get("LSMinimumSystemVersion") == "10.15.0")
 ok("no runtime version in identity keys",
    not any("17.0" in str(v) or "Terminal" in str(v) or "bash" in str(v)
@@ -1198,15 +1219,15 @@ ok("launcher opens Terminal with menu command",
    b"/usr/bin/open" in exe and b"Terminal" in exe
    and b"/Contents/Resources/MontereyMigration.command" in exe)
 ok("launcher carries no bash identity", b"/bin/bash" not in exe and b"#!/bin" not in exe)
-ok("launcher version ident 0.2.4", b"MontereyMigration 0.2.4" in exe)
+ok("launcher version ident 0.2.5", b"MontereyMigration 0.2.5" in exe)
 mode = info[exe_name].external_attr >> 16
 ok("launcher exec bits in zip", mode & 0o111 == 0o111)
 menu = z.read("MontereyMigration.app/Contents/Resources/MontereyMigration.command").decode()
-ok("menu banner 0.2.4", "MontereyMigration 0.2.4" in menu)
+ok("menu banner 0.2.5", "MontereyMigration 0.2.5" in menu)
 common = z.read("MontereyMigration.app/Contents/Resources/lib/common.sh").decode()
-ok("MM_VERSION 0.2.4 in artifact", 'MM_VERSION="0.2.4"' in common)
+ok("MM_VERSION 0.2.5 in artifact", 'MM_VERSION="0.2.5"' in common)
 readme = z.read("MontereyMigration.app/Contents/Resources/README.md").decode()
-ok("README 0.2.4 in artifact", "(0.2.4, testing)" in readme)
+ok("README 0.2.5 in artifact", "(0.2.5, testing)" in readme)
 ok("dest mapping /Applications/MontereyMigration.app",
    roots == ["MontereyMigration.app"])
 PYEOF

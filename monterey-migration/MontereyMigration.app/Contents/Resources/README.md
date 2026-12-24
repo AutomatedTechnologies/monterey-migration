@@ -1,4 +1,4 @@
-# macOS Monterey Migration — MacBookAir5,2 (0.2.4, testing)
+# macOS Monterey Migration — MacBookAir5,2 (0.2.5, testing)
 
 Detroit Automation Academy tooling for one machine: the MacBook Air
 (13-inch, Mid 2012), model MacBookAir5,2, 4 GB RAM, Intel HD
@@ -46,7 +46,7 @@ chain (existing MontereyMigrationWork, then inside the existing
 AcademyCatalinaUpgrade folder, then a root-writable create,
 then sudo mkdir+chown of the package folder only). 0.2.3 was
 the identity re-deploy (both version strings read the catalogue
-version; native Mach-O launcher stub). 0.2.4 is the conversion
+version; native Mach-O launcher stub). 0.2.4 was the conversion
 gate and completion remedy: phase S 0.2.2 resizeStack wedged
 3h20 on the rig on 2026-12-20 because external1TB CoreStorage
 encryption conversion was incomplete (Converting (forward),
@@ -63,7 +63,15 @@ documented resizePV verb plus an APFS Monterey triplet,
 fail-closed with ARM, fingerprint, and read-back. resizePV is
 documented for exactly this state and is not rig-proven; any
 mismatch is a partial STOP with no retry. It has not been
-rig-run yet. The verdict is the owner's read-back.
+rig-proven 2026-12-24: phase S completed, Monterey container
+disk5 (100.0 GB), volume disk5s1, space-readback PASS. 0.2.5 is
+the signature-gate remedy: phase A STOPped on the rig
+2026-12-24 because the OCLP gate grepped Catalina
+pkgutil --check-signature output for a notarization line
+Catalina never prints; the artifact was sound (pin and signer
+matched, spctl accepted / Notarized Developer ID). The gate now
+reads notarization from spctl --assess --type install -v.
+The verdict is the owner's read-back.
 
 ## The rig layout this package verifies (2026-12-20 inventory)
 

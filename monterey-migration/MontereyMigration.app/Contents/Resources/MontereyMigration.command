@@ -8,7 +8,7 @@
 # route is running this menu script with bash directly.
 set -u
 RES="$(cd "$(dirname "$0")" && pwd)"
-echo "MontereyMigration 0.2.4 — MacBookAir5,2, Catalina (internal) to Monterey 12.7.6 (external)"
+echo "MontereyMigration 0.2.5 — MacBookAir5,2, Catalina (internal) to Monterey 12.7.6 (external)"
 echo "PERMANENT FLAGS: unsupported by Apple; SIP lowered permanently on the Monterey volume; root patches wiped by updates, reapply required; no delta updates; Monterey security frozen 2024-07-29; 4 GB RAM performance limits apply."
 echo ""
 echo "  S  Space: shrink external1TB LV+PV by 100 GB, create Monterey container (dry run, then ARM; run first)"

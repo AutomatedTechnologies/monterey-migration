@@ -1,6 +1,6 @@
 #!/bin/bash
-# Phase-S-Space.command — space phase (0.2.4). Dry run first.
-# 0.2.4: conversion gate (Complete required, no override) and
+# Phase-S-Space.command — space phase (0.2.5). Dry run first.
+# 0.2.5: conversion gate (Complete required, no override) and
 # the resizePV completion path for the 2026-12-20 partial state
 # (LV shrunk, PV unshrunk, marker bound, conversion Complete).
 # See lib/space.sh header for the rig evidence and mechanism.
@@ -52,7 +52,7 @@ mm_layout_print
 MARKER="$STATE_DIR/space-phase.marker"
 LEGACY_MARKER="$EXTERNAL_MOUNT/.AcademyMontereySpace"
 
-# --- Completion act (0.2.4): exact partial state only ---
+# --- Completion act (0.2.5): exact partial state only ---
 # Entered only when detection below has verified: marker present
 # and bound by UUIDs, SPACE_PHASE_STARTED recorded, LV already
 # in the shrunk class, PV still unshrunk, LVG free space about
@@ -220,7 +220,7 @@ esac
 echo "Gate external-disk: PASS ($EXT_WHOLE is the external physical disk, is not the internal disk $INTERNAL_WHOLE, and holds both CoreStorage stacks)"
 echo "Gate ubuntu-present: PASS (Ubuntu LV $UBUNTU_LV_ID on PV $UBUNTU_PV_ID, $(mm_gb_of "$UBUNTU_PV_SIZE_BYTES") GB PV, exactly once; never touched)"
 
-# --- Completion detection (0.2.4): exact partial state ---
+# --- Completion detection (0.2.5): exact partial state ---
 # Marker bound + SPACE_PHASE_STARTED + LV shrunk class + PV
 # unshrunk class + LVG free 95-105 GB + no Monterey partition.
 # Any near-miss falls through to the no-second-shrink guards
@@ -248,7 +248,7 @@ if [ "$MON_COUNT" = 0 ] && [ -f "$MARKER" ] && [ ! -L "$MARKER" ] && \
   fi
 fi
 
-# --- Conversion gate (0.2.4), dry run, before ARM ---
+# --- Conversion gate (0.2.5), dry run, before ARM ---
 mm_gate_conversion "in the phase S dry run"
 
 # --- No-second-shrink guards ---
