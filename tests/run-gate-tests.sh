@@ -1,5 +1,5 @@
 #!/bin/bash
-# Gate tests for MontereyMigration 0.2.5 phases S/A/B/E/D + menu.
+# Gate tests for MontereyMigration 0.2.6 phases S/A/B/E/D + menu.
 # Stubbed macOS commands; fixture is the real rig inventory read
 # back 2026-12-20 02:04 EST (Catalina internal; external
 # CoreStorage stacks external1TB + Ubuntu with booters; no APFS
@@ -79,13 +79,9 @@ case "$1" in
       cat "$STUB_STATE/info/$key.txt"; exit 0
     fi
     case "$2" in
-      /dev/disk9) printf '   Device Identifier:         disk9\n   Part of Whole:             disk9\n   Device Location:           External\n   Protocol:                  USB\n   Device / Media Name:       SanDisk Ultra\n   Disk Size:                 32.0 GB (32000000000 Bytes)\n' ;;
       /dev/disk0) printf '   Device Identifier:         disk0\n   Part of Whole:             disk0\n   Device Location:           Internal\n   Protocol:                  SATA\n   Device / Media Name:       APPLE SSD\n   Disk Size:                 60.7 GB (60700000000 Bytes)\n' ;;
-      /dev/disk2) printf '   Device Identifier:         disk2\n   Part of Whole:             disk2\n   Device Location:           External\n   Protocol:                  USB\n   Device / Media Name:       External HDD\n   Disk Size:                 1.0 TB (1000000000000 Bytes)\n' ;;
-      /dev/disk5) printf '   Device Identifier:         disk5\n   Part of Whole:             disk5\n   Device Location:           External\n   Protocol:                  USB\n   Device / Media Name:       external1TB\n   Disk Size:                 949.5 GB (949500000000 Bytes)\n' ;;
-      */usbvol|*/usbvol1|*/USBINSTALL) printf '   Device Identifier:         disk9s1\n   Part of Whole:             disk9\n   Device Location:           External\n   Protocol:                  USB\n' ;;
-      */usbvol2) printf '   Device Identifier:         disk9s2\n   Part of Whole:             disk9\n   Device Location:           External\n   Protocol:                  USB\n' ;;
-      */wrongvol) printf '   Device Identifier:         disk2s2\n   Part of Whole:             disk2\n   Device Location:           External\n   Protocol:                  USB\n' ;;
+      /dev/disk2) printf '   Device Identifier:         disk2\n   Part of Whole:             disk2\n   Device Location:           External\n   Protocol:                  SATA\n   Device / Media Name:       External HDD\n   Disk Size:                 1.0 TB (1000000000000 Bytes)\n' ;;
+      /dev/disk5) printf '   Device Identifier:         disk5\n   Part of Whole:             disk5\n   Device Location:           External\n   Protocol:                  SATA\n   Device / Media Name:       external1TB\n   Disk Size:                 949.5 GB (949500000000 Bytes)\n' ;;
       *) echo "stub diskutil info unexpected: $2" >&2; exit 1 ;;
     esac ;;
   list)
@@ -95,6 +91,12 @@ case "$1" in
     [ -f "$STUB_STATE/list.txt" ] && cat "$STUB_STATE/list.txt"; exit 0 ;;
   apfs)
     if [ "$2" = "list" ]; then [ -f "$STUB_STATE/apfs.txt" ] && cat "$STUB_STATE/apfs.txt"; exit 0; fi
+    if [ "$2" = "resizeContainer" ]; then
+      echo "$*" >> "$STUB_STATE/resizecontainer-calls"
+      if [ -d "$STUB_STATE/after" ]; then cp -R "$STUB_STATE/after/." "$STUB_STATE/"; fi
+      if [ "${STUB_RESIZE_FAIL:-0}" = 1 ]; then echo "Error: stub resizeContainer failure" >&2; exit 1; fi
+      echo "Finished resizing"; exit 0
+    fi
     echo "$*" >> "$STUB_STATE/addvolume-calls"; exit 1 ;;
   coreStorage)
     if [ "$2" = "list" ]; then
@@ -121,20 +123,24 @@ case "$1" in
     echo "$*" >> "$STUB_STATE/plain-resize-calls"; exit 1 ;;
   mount)
     echo "$*" >> "$STUB_STATE/mount-calls"
-    mkdir -p "$STUB_STATE/volumes-link/EFI"
     key=$(printf '%s' "$2" | tr '/' '_')
     if [ -f "$STUB_STATE/info/$key.txt" ]; then
       vp=$(cat "$STUB_STATE/volumes-path" 2>/dev/null || echo "$STUB_STATE/volumes-link")
-      sed "s|^   Mount Point:.*|   Mount Point:               $vp/EFI|" "$STUB_STATE/info/$key.txt" > "$STUB_STATE/info/$key.txt.new"
+      vname=$(awk -F': +' '/Volume Name:/ {print $2; exit}' "$STUB_STATE/info/$key.txt")
+      [ -n "$vname" ] || vname="EFI"
+      mkdir -p "$vp/$vname"
+      if grep -q '^   Mount Point:' "$STUB_STATE/info/$key.txt"; then
+        sed "s|^   Mount Point:.*|   Mount Point:               $vp/$vname|" "$STUB_STATE/info/$key.txt" > "$STUB_STATE/info/$key.txt.new"
+      else
+        cp "$STUB_STATE/info/$key.txt" "$STUB_STATE/info/$key.txt.new"
+        printf '   Mount Point:               %s/%s\n' "$vp" "$vname" >> "$STUB_STATE/info/$key.txt.new"
+      fi
       mv "$STUB_STATE/info/$key.txt.new" "$STUB_STATE/info/$key.txt"
     fi
-    echo "Volume EFI on $2 mounted"; exit 0 ;;
+    echo "Volume on $2 mounted"; exit 0 ;;
   umount) echo "$*" >> "$STUB_STATE/umount-calls"; echo "unmounted"; exit 0 ;;
-  eraseDisk)
-    echo "$*" >> "$STUB_STATE/erase-calls"
-    mkdir -p "$STUB_STATE/usbformat/USBINSTALL"
-    ln -sfn "$STUB_STATE/usbformat/USBINSTALL" "$STUB_STATE/volumes-link/USBINSTALL" 2>/dev/null || true
-    echo "Finished erase"; exit 0 ;;
+  eraseDisk|eraseVolume)
+    echo "$*" >> "$STUB_STATE/erase-calls"; exit 1 ;;
   *) echo "stub diskutil unexpected: $*" >&2; exit 1 ;;
 esac
 EOF
@@ -250,7 +256,12 @@ U = dict(ext_lvg="11111111-2222-3333-4444-555555555555",
          ub_pv="55555555-6666-7777-8888-999999999999",
          ub_lv="66666666-7777-8888-9999-AAAAAAAAAAAA",
          vol="AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE")
-post = state in ("post1","post2","post-lowfree","wrong-order","post-ubuntu-changed")
+post = state in ("post1","post2","post-lowfree","wrong-order","post-ubuntu-changed","post-inst","post-inst-media","post-inst-badfs","post-inst-small")
+inst = state in ("post-inst","post-inst-media","post-inst-badfs","post-inst-small")
+inst_name = "Install macOS Monterey" if state=="post-inst-media" else "MontereyInstaller"
+inst_size_b = 8000000000 if state=="post-inst-small" else 20000000000
+inst_fs = "APFS" if state=="post-inst-badfs" else "Journaled HFS+"
+mon_ceil_b = 80000000000 if inst else 100000000000
 partial = state == "partial"
 ext_pv_b = 849900000000 if post or state=="shrunk" else 949900000000
 ext_lv_b = 849500000000 if post or state=="shrunk" or partial else 949500000000
@@ -259,7 +270,7 @@ ext_conv = os.environ.get("F_EXT_CONVERSION", "Complete|-none-").split("|",1)
 ub_pv_b = 39900000000 if state=="post-ubuntu-changed" else 49900000000
 ub_lv_b = 39500000000 if state=="post-ubuntu-changed" else 49500000000
 ext_free_b = 724900000000 if post or partial else 824900000000
-mon_free_b = 30000000000 if state=="post-lowfree" else 99000000000
+mon_free_b = 30000000000 if state=="post-lowfree" else (79000000000 if inst else 99000000000)
 def gb(b): return f"{b/1e9:.1f} GB"
 L = []
 L.append(f"/dev/{ids['int_whole']} (internal, physical):")
@@ -297,7 +308,9 @@ else:
     L.append(f"   1:                        EFI EFI                     209.7 MB   {ids['ext_efi']}")
     L.append(f"   2:           Apple_CoreStorage external1TB            {gb(ext_pv_b)}   {ids['ext_pv']}")
     if post and state != "post2" and state != "wrong-order":
-        L.append(f"   7:                 Apple_APFS Container {ids['mon_cont']}         100.0 GB   {ids['mon_phys']}")
+        L.append(f"   7:                 Apple_APFS Container {ids['mon_cont']}         {gb(mon_ceil_b)}   {ids['mon_phys']}")
+        if inst:
+            L.append(f"   8:                  Apple_HFS {inst_name}            {gb(inst_size_b)}   disk2s8")
     L.append(f"   6:                 Apple_Boot Boot OS X               134.2 MB   {ids['boot1']}")
     if post and state == "post2":
         L.append(f"   7:                 Apple_APFS Container {ids['mon_cont']}         100.0 GB   {ids['mon_phys']}")
@@ -309,7 +322,7 @@ else:
     L.append("")
     if post:
         L.append(f"/dev/{ids['mon_cont']} (synthesized):")
-        L.append(f"   0:      APFS Container Scheme -                     +100.0 GB   {ids['mon_cont']}")
+        L.append(f"   0:      APFS Container Scheme -                     +{gb(mon_ceil_b)}   {ids['mon_cont']}")
         L.append(f"                                 Physical Store {ids['mon_phys']}")
         L.append(f"   1:                APFS Volume Monterey                   1.0 GB   {ids['mon_vol']}")
         L.append("")
@@ -362,7 +375,7 @@ if post or state == "dup-mon":
     A.append("")
     A.append(f"+-- Container {ids['mon_cont']} {U['vol']}")
     A.append(f"    APFS Container Reference:     {ids['mon_cont']}")
-    A.append("    Size (Capacity Ceiling):      100000000000 B (100.0 GB)")
+    A.append(f"    Size (Capacity Ceiling):      {mon_ceil_b} B ({gb(mon_ceil_b)})")
     A.append(f"    Capacity Not Allocated:       {mon_free_b} B ({gb(mon_free_b)})")
     A.append(f"    +-< Physical Store {ids['mon_phys']} {U['ext_pv']}")
     A.append(f"    +-> Volume {ids['mon_vol']} {U['ub_lv']}")
@@ -434,6 +447,15 @@ info(ids['ext_efi'], [f"   Device Identifier:         {ids['ext_efi']}",
                       "   Volume Name:               EFI",
                       "   Mount Point:               ",
                       "   Disk Size:                 209.7 MB (209715200 Bytes)"])
+if inst:
+    info("disk2s8", ["   Device Identifier:         disk2s8",
+                     f"   Part of Whole:             {ids['ext_whole']}",
+                     "   Device Location:           External",
+                     f"   File System Personality:   {inst_fs}",
+                     f"   Volume Name:               {inst_name}",
+                     "   Mount Point:               " + tmp + "/volumes/" + inst_name,
+                     f"   Disk Size:                 {gb(inst_size_b)} ({inst_size_b} Bytes)"])
+    (dest/"installer-id").write_text("disk2s8\n")
 if post:
     info(ids['mon_vol'], [f"   Device Identifier:         {ids['mon_vol']}",
                           f"   Part of Whole:             {ids['mon_cont']}",
@@ -455,13 +477,27 @@ fixture_after() { # $1 F_STATE for after
 b_fixtures() { # $1 installer app version, $2 OCLP app version
   mkdir -p "$TMP/external1TB/MontereyMigrationWork" \
     "$TMP/external1TB/Applications/Install macOS Monterey.app/Contents/Resources" \
-    "$TMP/external1TB/Library/Application Support/Dortania/OpenCore-Patcher.app/Contents/MacOS" \
-    "$TMP/volumes/usbvol"
+    "$TMP/external1TB/Library/Application Support/Dortania/OpenCore-Patcher.app/Contents/MacOS"
   sparse "$TMP/external1TB/MontereyMigrationWork/OpenCore-Patcher.pkg" 738123145
   sparse "$TMP/external1TB/MontereyMigrationWork/InstallAssistant.pkg" 12409187001
   cat > "$TMP/external1TB/Applications/Install macOS Monterey.app/Contents/Resources/createinstallmedia" <<'EOF'
 #!/bin/bash
 echo "$*" >> "$STUB_STATE/media-called"
+# Simulate createinstallmedia: erase+rename the installer
+# partition volume to Install macOS Monterey with bootable
+# content, updating its diskutil info fixture by identifier.
+vp=$(cat "$STUB_STATE/volumes-path")
+iid=$(cat "$STUB_STATE/installer-id" 2>/dev/null || echo disk2s8)
+mkdir -p "$vp/Install macOS Monterey/Install macOS Monterey.app" \
+  "$vp/Install macOS Monterey/System/Library/CoreServices"
+printf 'stub-boot-efi\n' > "$vp/Install macOS Monterey/System/Library/CoreServices/boot.efi"
+key=$(printf '%s' "$iid" | tr '/' '_')
+if [ -f "$STUB_STATE/info/$key.txt" ]; then
+  sed -e "s|^   Volume Name:.*|   Volume Name:               Install macOS Monterey|" \
+      -e "s|^   Mount Point:.*|   Mount Point:               $vp/Install macOS Monterey|" \
+      "$STUB_STATE/info/$key.txt" > "$STUB_STATE/info/$key.txt.new"
+  mv "$STUB_STATE/info/$key.txt.new" "$STUB_STATE/info/$key.txt"
+fi
 echo "Install media now available"
 EOF
   chmod +x "$TMP/external1TB/Applications/Install macOS Monterey.app/Contents/Resources/createinstallmedia"
@@ -515,7 +551,7 @@ EOF
   chmod +x "$TMP/external1TB/Library/Application Support/Dortania/OpenCore-Patcher.app/Contents/MacOS/OpenCore-Patcher"
   ln -sfn "$TMP/volumes" "$TMP/stubstate/volumes-link"
   printf '%s' "$TMP/volumes" > "$TMP/stubstate/volumes-path"
-  EXTRA+=(MONTEREY_USB_DEVICE="/dev/disk9" MONTEREY_USB_VOLUME="$TMP/volumes/usbvol")
+  mkdir -p "$TMP/volumes/MontereyInstaller" "$TMP/volumes/Install macOS Monterey"
 }
 
 # ---------- Phase S ----------
@@ -911,94 +947,71 @@ check "B before provisioned plain run-S-first STOP" "$([ $RC != 0 ] && contains 
 setup_case; F_STATE=post1 fixture "$TMP/stubstate"; b_fixtures 17.7.61 2.5.1
 OUT=$(run_phase Phase-B-Installer-Media.command "no
 "); RC=$?
-check "B provisioned dry-run decline, CLI OpenCore plan stated" "$([ $RC = 0 ] && contains 'OpenCore will be built by the OCLP command line' && contains 'Gate USB-volume: PASS' && contains 'no addVolume'; echo $?)"
+check "B dry-run decline states carve plan, no removable device" "$([ $RC = 0 ] && contains 'OpenCore will be built by the OCLP command line' && contains 'Gate installer-partition: PLAN' && contains 'diskutil apfs resizeContainer disk2s7 80g JHFS+ MontereyInstaller 0' && contains 'no removable device is used' && not_contains 'Type the exact whole-disk'; echo $?)"
 
-setup_case; F_STATE=post1 fixture "$TMP/stubstate"; b_fixtures 17.7.61 2.5.1
+setup_case; F_STATE=post1 fixture "$TMP/stubstate"; fixture_after post-inst; b_fixtures 17.7.61 2.5.1
 OUT=$(run_phase Phase-B-Installer-Media.command "ARM
-/dev/disk9
+MontereyInstaller
 "); RC=$?
-check "B armed full CLI route PASS" "$([ $RC = 0 ] && contains 'Gate config-semantics: PASS' && contains 'Gate EFI-install: PASS' && contains 'boot path System/Library/CoreServices/boot.efi' && contains 'Gate installer-media: PASS' && contains 'Phase B resolved' && grep -q -- '--build --model MacBookAir5,2 --disable_sip --disable_smb' "$TMP/stubstate/oclp-calls" && [ -f "$TMP/volumes/EFI/EFI/OC/config.plist" ] && [ -f "$TMP/volumes/EFI/System/Library/CoreServices/boot.efi" ] && [ -f "$TMP/external1TB/MontereyMigrationWork/MontereyMigration.app/Contents/Resources/Phase-E-RootPatch.command" ] && [ ! -f "$TMP/stubstate/addvolume-calls" ] && [ ! -f "$TMP/stubstate/plain-resize-calls" ]; echo $?)"
+check "B armed carve+media full CLI route PASS" "$([ $RC = 0 ] && contains 'Gate config-semantics: PASS' && contains 'Gate EFI-install: PASS' && contains 'boot path System/Library/CoreServices/boot.efi' && contains 'Gate installer-carve: PASS' && contains 'Gate installer-media: PASS' && contains 'Phase B resolved' && grep -q -- '--build --model MacBookAir5,2 --disable_sip --disable_smb' "$TMP/stubstate/oclp-calls" && grep -q 'apfs resizeContainer disk2s7 80g JHFS+ MontereyInstaller 0' "$TMP/stubstate/resizecontainer-calls" && [ -f "$TMP/volumes/EFI/EFI/OC/config.plist" ] && [ -f "$TMP/external1TB/MontereyMigrationWork/MontereyMigration.app/Contents/Resources/Phase-E-RootPatch.command" ] && [ ! -f "$TMP/stubstate/addvolume-calls" ] && [ ! -f "$TMP/stubstate/erase-calls" ]; echo $?)"
 
-setup_case; F_STATE=post1 fixture "$TMP/stubstate"; b_fixtures 17.7.61 2.5.1
-EXTRA+=(MONTEREY_USB_DEVICE="/dev/disk0")
+setup_case; F_STATE=post-inst fixture "$TMP/stubstate"; b_fixtures 17.7.61 2.5.1
 OUT=$(run_phase Phase-B-Installer-Media.command "ARM
+MontereyInstaller
 "); RC=$?
-check "B USB internal disk refused" "$([ $RC != 0 ] && contains 'STOP:' && [ ! -f "$TMP/stubstate/media-called" ]; echo $?)"
+check "B prior-run installer partition reused, no second carve" "$([ $RC = 0 ] && contains 'Gate installer-partition: PASS' && contains 'Gate installer-fingerprint: PASS' && contains 'Phase B resolved' && [ ! -f "$TMP/stubstate/resizecontainer-calls" ]; echo $?)"
 
-setup_case; F_STATE=post1 fixture "$TMP/stubstate"; b_fixtures 17.7.61 2.5.1
-EXTRA+=(MONTEREY_USB_DEVICE="/dev/disk2")
+setup_case; F_STATE=post-inst-media fixture "$TMP/stubstate"; b_fixtures 17.7.61 2.5.1
 OUT=$(run_phase Phase-B-Installer-Media.command "ARM
+Install macOS Monterey
 "); RC=$?
-check "B USB external data disk refused" "$([ $RC != 0 ] && contains 'external data disk' && [ ! -f "$TMP/stubstate/media-called" ]; echo $?)"
+check "B media-named partition reused and re-erased only" "$([ $RC = 0 ] && contains 'Phase B resolved' && [ ! -f "$TMP/stubstate/resizecontainer-calls" ]; echo $?)"
 
-setup_case; F_STATE=post1 fixture "$TMP/stubstate"; b_fixtures 17.7.61 2.5.1
-EXTRA+=(MONTEREY_USB_DEVICE="/dev/disk5")
-OUT=$(run_phase Phase-B-Installer-Media.command "ARM
-"); RC=$?
-check "B USB logical volume refused" "$([ $RC != 0 ] && contains 'STOP:' && [ ! -f "$TMP/stubstate/media-called" ]; echo $?)"
-
-setup_case; F_STATE=post1 fixture "$TMP/stubstate"; b_fixtures 17.7.61 2.5.1
-mkdir -p "$TMP/volumes/wrongvol"
-EXTRA+=(MONTEREY_USB_VOLUME="$TMP/volumes/wrongvol")
+setup_case; F_STATE=post-inst-badfs fixture "$TMP/stubstate"; b_fixtures 17.7.61 2.5.1
 OUT=$(run_phase Phase-B-Installer-Media.command "ARM
 "); RC=$?
-check "B wrong USB volume refused pre-ARM" "$([ $RC != 0 ] && contains 'does not belong to the fingerprinted USB device'; echo $?)"
+check "B APFS installer partition refused pre-ARM" "$([ $RC != 0 ] && contains 'not Journaled HFS+' && not_contains 'Type ARM to proceed' && [ ! -f "$TMP/stubstate/media-called" ]; echo $?)"
 
-setup_case; F_STATE=post1 fixture "$TMP/stubstate"; b_fixtures 17.7.61 2.5.1
-rm -rf "$TMP/volumes/usbvol"
-EXTRA+=(MONTEREY_USB_VOLUME="")
-OUT=$(run_phase Phase-B-Installer-Media.command "ARM
-/dev/disk9
-"); RC=$?
-check "B blank USB formatted by script, no GUI step" "$([ $RC = 0 ] && contains 'Gate USB-volume: PLAN' && grep -q 'eraseDisk JHFS+ USBINSTALL GPT /dev/disk9' "$TMP/stubstate/erase-calls" && contains 'Phase B resolved'; echo $?)"
-
-setup_case; F_STATE=post1 fixture "$TMP/stubstate"; b_fixtures 17.7.61 2.5.1
-mkdir -p "$TMP/volumes/usbvol2"
-EXTRA+=(MONTEREY_USB_VOLUME="")
+setup_case; F_STATE=post-inst-small fixture "$TMP/stubstate"; b_fixtures 17.7.61 2.5.1
 OUT=$(run_phase Phase-B-Installer-Media.command "ARM
 "); RC=$?
-check "B two USB volumes ambiguous STOP" "$([ $RC != 0 ] && contains 'exactly 1 is required'; echo $?)"
-
-setup_case; F_STATE=post1 fixture "$TMP/stubstate"; b_fixtures 17.7.61 2.5.1
-EXTRA+=(MONTEREY_USB_VOLUME="")
-OUT=$(run_phase Phase-B-Installer-Media.command "no
-"); RC=$?
-check "B auto-discovered single USB volume" "$([ $RC = 0 ] && contains 'Gate USB-volume: PASS'; echo $?)"
+check "B undersized installer partition refused pre-ARM" "$([ $RC != 0 ] && contains 'outside the 16-24 GB class' && [ ! -f "$TMP/stubstate/media-called" ]; echo $?)"
 
 setup_case; F_STATE=post1 fixture "$TMP/stubstate"; b_fixtures 17.0.0 2.5.1
 OUT=$(run_phase Phase-B-Installer-Media.command "ARM
-/dev/disk9
+MontereyInstaller
 "); RC=$?
-check "B wrong installer app version STOPs before media" "$([ $RC != 0 ] && contains 'unpinned installer' && [ ! -f "$TMP/stubstate/media-called" ]; echo $?)"
+check "B wrong installer app version STOPs before media" "$([ $RC != 0 ] && contains 'unpinned installer' && [ ! -f "$TMP/stubstate/media-called" ] && [ ! -f "$TMP/stubstate/resizecontainer-calls" ]; echo $?)"
 
 setup_case; F_STATE=post1 fixture "$TMP/stubstate"; b_fixtures 17.7.61 2.4.0
 OUT=$(run_phase Phase-B-Installer-Media.command "ARM
-/dev/disk9
+MontereyInstaller
 "); RC=$?
 check "B wrong OCLP app version STOPs before media" "$([ $RC != 0 ] && contains 'unpinned OCLP app' && [ ! -f "$TMP/stubstate/media-called" ]; echo $?)"
 
 setup_case; F_STATE=post1 fixture "$TMP/stubstate"; b_fixtures 17.7.61 2.5.1
 OUT=$(run_phase Phase-B-Installer-Media.command "ARM
- /dev/disk9
+ MontereyInstaller
 "); RC=$?
-check "B whitespace device confirmation refused" "$([ $RC != 0 ] && contains 'Device confirmation did not match'; echo $?)"
+check "B whitespace partition confirmation refused" "$([ $RC != 0 ] && contains 'confirmation did not match' && [ ! -f "$TMP/stubstate/media-called" ]; echo $?)"
 
 setup_case; F_STATE=post1 fixture "$TMP/stubstate"; b_fixtures 17.7.61 2.5.1; STUB_OCLP_MODE=bad-config
 OUT=$(run_phase Phase-B-Installer-Media.command "ARM
-/dev/disk9
+MontereyInstaller
 "); RC=$?
 check "B bad config semantics STOP before EFI copy" "$([ $RC != 0 ] && contains 'SecureBootModel is' && contains 'not Disabled' && [ ! -f "$TMP/volumes/EFI/EFI/OC/config.plist" ] && [ ! -f "$TMP/stubstate/media-called" ] && grep -q -- '--disable_sip --disable_smb' "$TMP/stubstate/oclp-calls"; echo $?)"
 
 setup_case; F_STATE=post1 fixture "$TMP/stubstate"; b_fixtures 17.7.61 2.5.1; STUB_OCLP_MODE=no-boot
 OUT=$(run_phase Phase-B-Installer-Media.command "ARM
-/dev/disk9
+MontereyInstaller
 "); RC=$?
 check "B build without boot path STOP before EFI copy" "$([ $RC != 0 ] && contains 'no boot path' && [ ! -f "$TMP/volumes/EFI/EFI/OC/config.plist" ] && [ ! -f "$TMP/stubstate/media-called" ]; echo $?)"
 
 setup_case; F_STATE=post1 fixture "$TMP/stubstate"; b_fixtures 17.7.61 2.5.1
-mkdir -p "$TMP/volumes/EFI/EFI/OC-previous-1" "$TMP/volumes/EFI/EFI/OC-previous-2" "$TMP/volumes/EFI/System-previous-1" "$TMP/volumes/EFI/EFI/BOOT-previous-1"
+mkdir -p "$TMP/volumes/EFI/EFI/OC-previous-1" "$TMP/volumes/EFI/EFI/OC-previous-2" \
+  "$TMP/volumes/EFI/System-previous-1" "$TMP/volumes/EFI/EFI/BOOT-previous-1"
 OUT=$(run_phase Phase-B-Installer-Media.command "ARM
-/dev/disk9
+MontereyInstaller
 "); RC=$?
 check "B move-aside accumulation bound STOP" "$([ $RC != 0 ] && contains 'moved-aside previous payloads' && [ ! -f "$TMP/stubstate/media-called" ]; echo $?)"
 
@@ -1064,7 +1077,7 @@ Metal Support: Metal 2"
   MONTEREY_TEST_WIFI="Status: Connected" MONTEREY_TEST_BLUETOOTH="Bluetooth Controller"
   MONTEREY_TEST_AUDIO="Built-in Output")
 OUT=$(run_phase Phase-D-Verify.command ""); RC=$?
-check "D pass on patched Monterey" "$([ $RC = 0 ] && contains 'Phase D verdict: PASS'; echo $?)"
+check "D pass on patched Monterey, cleanup gate printed" "$([ $RC = 0 ] && contains 'Phase D verdict: PASS' && contains 'Installer partition cleanup gate' && contains 'eraseVolume free none'; echo $?)"
 
 setup_case; F_STATE=post1 fixture "$TMP/stubstate"
 EXTRA+=(MONTEREY_TEST_OS_VERSION="12.7.6" MONTEREY_TEST_OS_BUILD="21H1320"
@@ -1127,8 +1140,11 @@ check "phase B build passes both disable flags" "$([ "$OUT" -ge 2 ]; echo $?)"
 OUT=$(grep -rn -i 'right-click' "$BASE/monterey-migration" || true)
 check "no right-click GUI step in shipped tree" "$([ -z "$OUT" ]; echo $?)"
 
-if [ -f "$BASE/MontereyMigration-0.2.5.zip" ]; then
-  OUT=$(python3 - "$BASE/MontereyMigration-0.2.5.zip" <<'PYEOF'
+OUT=$(grep -rn -i 'usb' "$BASE/monterey-migration" --exclude=MontereyMigration || true)
+check "no removable-device requirement in shipped tree (0.2.6)" "$([ -z "$OUT" ]; echo $?)"
+
+if [ -f "$BASE/MontereyMigration-0.2.6.zip" ]; then
+  OUT=$(python3 - "$BASE/MontereyMigration-0.2.6.zip" <<'PYEOF'
 import sys, zipfile
 names = zipfile.ZipFile(sys.argv[1]).namelist()
 need = ["Phase-S-Space.command","Phase-A-Fetch-Verify.command","Phase-B-Installer-Media.command",
@@ -1166,10 +1182,10 @@ echo owner > "$TMP/external1TB/MontereyMigrationWork/owner.txt"
 OUT=$(run_phase Phase-A-Fetch-Verify.command ""); RC=$?
 check "content-invalid cand1 falls back to Academy route" "$([ $RC = 0 ] && contains 'AcademyCatalinaUpgrade/MontereyMigrationWork'; echo $?)"
 
-# ---------- Identity + mapping (0.2.5, AGENTS.md identity gate) ----------
+# ---------- Identity + mapping (0.2.6, AGENTS.md identity gate) ----------
 # Assertions run against the assembled zip bytes, not the source tree.
-if [ -f "$BASE/MontereyMigration-0.2.5.zip" ]; then
-  OUT=$(python3 - "$BASE/MontereyMigration-0.2.5.zip" <<'PYEOF'
+if [ -f "$BASE/MontereyMigration-0.2.6.zip" ]; then
+  OUT=$(python3 - "$BASE/MontereyMigration-0.2.6.zip" <<'PYEOF'
 import plistlib, struct, sys, zipfile
 z = zipfile.ZipFile(sys.argv[1])
 names = z.namelist()
@@ -1179,17 +1195,17 @@ def ok(label, cond):
 roots = sorted({n.split("/")[0] for n in names})
 ok("single bundle root MontereyMigration.app", roots == ["MontereyMigration.app"])
 pl = plistlib.loads(z.read("MontereyMigration.app/Contents/Info.plist"))
-ok("CFBundleVersion 0.2.5", pl.get("CFBundleVersion") == "0.2.5")
-ok("CFBundleShortVersionString 0.2.5", pl.get("CFBundleShortVersionString") == "0.2.5")
-ok("both version strings equal catalogue 0.2.5",
-   pl.get("CFBundleVersion") == pl.get("CFBundleShortVersionString") == "0.2.5")
+ok("CFBundleVersion 0.2.6", pl.get("CFBundleVersion") == "0.2.6")
+ok("CFBundleShortVersionString 0.2.6", pl.get("CFBundleShortVersionString") == "0.2.6")
+ok("both version strings equal catalogue 0.2.6",
+   pl.get("CFBundleVersion") == pl.get("CFBundleShortVersionString") == "0.2.6")
 ok("Name=Display=macOS Monterey Migration",
    pl.get("CFBundleName") == pl.get("CFBundleDisplayName") == "macOS Monterey Migration")
 ok("bundleId mapping", pl.get("CFBundleIdentifier") ==
    "com.detroitautomationacademy.monterey-migration")
 ok("executable name mapping", pl.get("CFBundleExecutable") == "MontereyMigration")
-ok("GetInfo product identity 0.2.5",
-   "macOS Monterey Migration 0.2.5" in pl.get("CFBundleGetInfoString", ""))
+ok("GetInfo product identity 0.2.6",
+   "macOS Monterey Migration 0.2.6" in pl.get("CFBundleGetInfoString", ""))
 ok("floor 10.15.0", pl.get("LSMinimumSystemVersion") == "10.15.0")
 ok("no runtime version in identity keys",
    not any("17.0" in str(v) or "Terminal" in str(v) or "bash" in str(v)
@@ -1219,22 +1235,28 @@ ok("launcher opens Terminal with menu command",
    b"/usr/bin/open" in exe and b"Terminal" in exe
    and b"/Contents/Resources/MontereyMigration.command" in exe)
 ok("launcher carries no bash identity", b"/bin/bash" not in exe and b"#!/bin" not in exe)
-ok("launcher version ident 0.2.5", b"MontereyMigration 0.2.5" in exe)
+ok("launcher version ident 0.2.6", b"MontereyMigration 0.2.6" in exe)
 mode = info[exe_name].external_attr >> 16
 ok("launcher exec bits in zip", mode & 0o111 == 0o111)
 menu = z.read("MontereyMigration.app/Contents/Resources/MontereyMigration.command").decode()
-ok("menu banner 0.2.5", "MontereyMigration 0.2.5" in menu)
+ok("menu banner 0.2.6", "MontereyMigration 0.2.6" in menu)
 common = z.read("MontereyMigration.app/Contents/Resources/lib/common.sh").decode()
-ok("MM_VERSION 0.2.5 in artifact", 'MM_VERSION="0.2.5"' in common)
+ok("MM_VERSION 0.2.6 in artifact", 'MM_VERSION="0.2.6"' in common)
 readme = z.read("MontereyMigration.app/Contents/Resources/README.md").decode()
-ok("README 0.2.5 in artifact", "(0.2.5, testing)" in readme)
+ok("README 0.2.6 in artifact", "(0.2.6, testing)" in readme)
 ok("dest mapping /Applications/MontereyMigration.app",
    roots == ["MontereyMigration.app"])
+cmd_modes = [info[n].external_attr >> 16 for n in names if n.endswith(".command")]
+ok("zip .command modes exactly 0100755 (0.2.6 exec-bit gate)",
+   len(cmd_modes) == 6 and all(m == 0o100755 for m in cmd_modes))
+ok("launcher restores script exec bits (0.2.6 mechanism)",
+   b"/Phase-B-Installer-Media.command" in exe and b"/lib/space.sh" in exe
+   and b"/MontereyMigration.command" in exe)
 PYEOF
 )
   echo "$OUT"
   check "identity+mapping assertions on assembled bytes" \
-    "$([ "$(printf '%s' "$OUT" | grep -c '^BAD')" = 0 ] && [ "$(printf '%s' "$OUT" | grep -c '^OK')" = 23 ]; echo $?)"
+    "$([ "$(printf '%s' "$OUT" | grep -c '^BAD')" = 0 ] && [ "$(printf '%s' "$OUT" | grep -c '^OK')" = 25 ]; echo $?)"
 else
   echo "SKIP: identity assertions, zip not built yet"
 fi

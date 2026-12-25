@@ -1,4 +1,4 @@
-# common.sh — shared gates for MontereyMigration phases S/A/B/E/D (0.2.5).
+# common.sh — shared gates for MontereyMigration phases S/A/B/E/D (0.2.6).
 # Bash 3.2 compatible (stock macOS). Sourced, never executed directly.
 # Test hooks (off-machine gate tests only): MONTEREY_TEST_MODEL,
 # MONTEREY_TEST_OS_VERSION, MONTEREY_TEST_OS_BUILD,
@@ -18,10 +18,10 @@
 # is INERT unless the test-mode marker file
 # ~/.academy-monterey-migration-test-mode exists: environment alone
 # cannot trigger them on the rig, and the marker must never be
-# created there (see README). MONTEREY_USB_DEVICE and
-# MONTEREY_USB_VOLUME are not test hooks; they are documented owner
-# inputs naming the USB erase target, and both are fingerprinted and
-# verified before ARM either way. Space-phase layout inventory and
+# created there (see README). No removable-media device is an
+# input to any phase: installer media is a partition on the
+# external 1 TB disk already in play (phase B, 0.2.6).
+# Space-phase layout inventory and
 # the staging plan live in lib/space.sh (diskutil seam). Pins below
 # have NO override: a mismatch is a STOP, never a search for
 # alternatives.
@@ -43,12 +43,22 @@ if [ "$MM_TEST_MODE" != 1 ]; then
     MONTEREY_TEST_UNREADABLE
 fi
 
-MM_VERSION="0.2.5"
+MM_VERSION="0.2.6"
 EXPECTED_MODEL="MacBookAir5,2"
 TARGET_OS="12.7.6"
 TARGET_BUILD="21H1320"
 TARGET_VOLUME="Monterey"
 MIN_FREE_GB=60
+# Installer media (0.2.6): a dedicated JHFS+ partition on the
+# external 1 TB disk, carved by shrinking the Monterey APFS
+# container from its 100 GB class to 80 GB. createinstallmedia
+# rejects APFS volumes ("APFS disks may not be used as bootable
+# install media"), so the media partition is JHFS+, never an
+# APFS volume inside the target container. No removable device
+# is required or accepted as an input.
+INSTALLER_PART_NAME="MontereyInstaller"
+INSTALLER_MEDIA_NAME="Install macOS Monterey"
+INSTALLER_PART_GB=20
 BACKUP_MAX_AGE_DAYS=7
 
 OCLP_VERSION="2.5.1"
@@ -131,7 +141,8 @@ mm_probe_writable_dir() { # $1 dir; returns 0 iff probe file created+removed
   [ ! -e "$_probe" ]
 }
 # Admin membership, checked in dry run wherever a phase's writes
-# need sudo (installer apps, EFI copy, USB erase, root patch, or
+# need sudo (installer apps, EFI copy, installer partition,
+# root patch, or
 # creating the package staging dir on a root-owned volume root).
 # A non-admin account is a dry-run STOP, never an after-ARM
 # surprise at a password prompt that cannot succeed.

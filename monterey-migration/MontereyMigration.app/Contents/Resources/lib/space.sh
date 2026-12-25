@@ -1,4 +1,4 @@
-# space.sh — 0.2.5 rig-layout inventory, space gate, staging plan.
+# space.sh — 0.2.6 rig-layout inventory, space gate, staging plan.
 # Sourced by lib/common.sh. Bash 3.2 / BSD clean.
 #
 # Rig reality (inventory read back 2026-12-20 02:04 EST; 0.2.0
@@ -288,6 +288,8 @@ mm_layout_inventory() {
   BOOTER_COUNT=0; BOOTER_SIG=""
   MON_COUNT=0; MON_VOLUME_ID=""; MON_CONTAINER=""; MON_PHYS_ID=""
   MON_PHYS_INDEX=""; MON_CEILING_BYTES=0; MON_FREE_BYTES=0
+  INST_COUNT=0; INST_PART_ID=""; INST_PART_NAME=""; INST_PART_INDEX=""
+  INST_PART_SIZE_BYTES=0
   MON_ROUTE="none"; ORDER_LINE=""; EXT_PARTITIONS_LINE=""
 
   _list=$(diskutil list 2>/dev/null) || _list=""
@@ -610,6 +612,21 @@ MMEOF
           EXT_SEQUENCE="$EXT_SEQUENCE APFS"
           _apfs_part_count=$(( _apfs_part_count + 1 ))
           _apfs_part_id="${P_ID[$_i]}"; MON_PHYS_INDEX="${P_IDX[$_i]}" ;;
+        Apple_HFS)
+          # The only plain HFS partition this package recognizes
+          # on the external disk is its own installer-media
+          # partition (0.2.6), named MontereyInstaller before
+          # createinstallmedia and Install macOS Monterey after
+          # it. Any other HFS partition is OTHER and STOPs.
+          case "${P_NAME[$_i]}" in
+            "$INSTALLER_PART_NAME"|"$INSTALLER_MEDIA_NAME")
+              EXT_SEQUENCE="$EXT_SEQUENCE INSTALLER"
+              INST_COUNT=$(( INST_COUNT + 1 ))
+              INST_PART_ID="${P_ID[$_i]}"; INST_PART_NAME="${P_NAME[$_i]}"
+              INST_PART_INDEX="${P_IDX[$_i]}"
+              INST_PART_SIZE_BYTES="${P_SIZE_BYTES[$_i]}" ;;
+            *) EXT_SEQUENCE="$EXT_SEQUENCE OTHER:${P_TYPE[$_i]}:${P_NAME[$_i]}" ;;
+          esac ;;
         *) EXT_SEQUENCE="$EXT_SEQUENCE OTHER:${P_TYPE[$_i]}:${P_NAME[$_i]}" ;;
       esac
     fi
@@ -625,7 +642,9 @@ MMEOF
     "EFI CS:$EXTERNAL_VOLUME_NAME BOOT CS:$UBUNTU_VOLUME_NAME BOOT")
       _seq_kind="pre" ;;
     "EFI CS:$EXTERNAL_VOLUME_NAME APFS BOOT CS:$UBUNTU_VOLUME_NAME BOOT"|\
-    "EFI CS:$EXTERNAL_VOLUME_NAME BOOT APFS CS:$UBUNTU_VOLUME_NAME BOOT")
+    "EFI CS:$EXTERNAL_VOLUME_NAME BOOT APFS CS:$UBUNTU_VOLUME_NAME BOOT"|\
+    "EFI CS:$EXTERNAL_VOLUME_NAME APFS INSTALLER BOOT CS:$UBUNTU_VOLUME_NAME BOOT"|\
+    "EFI CS:$EXTERNAL_VOLUME_NAME BOOT APFS INSTALLER CS:$UBUNTU_VOLUME_NAME BOOT")
       _seq_kind="post" ;;
   esac
 
@@ -642,7 +661,7 @@ MMEOF
   fi
   ORDER_LINE="internal $INTERNAL_WHOLE: EFI -> boot container $BOOT_PHYS_ID/$BOOT_CONTAINER; external $EXT_WHOLE sequence: $EXT_SEQUENCE"
   if [ -z "$_seq_kind" ]; then
-    LAYOUT_ERROR="external disk $EXT_WHOLE partition sequence is '$EXT_SEQUENCE', expected 'EFI CS:$EXTERNAL_VOLUME_NAME BOOT CS:$UBUNTU_VOLUME_NAME BOOT' before phase S or that sequence with one APFS Monterey partition between the $EXTERNAL_VOLUME_NAME and $UBUNTU_VOLUME_NAME physical volumes after it"
+    LAYOUT_ERROR="external disk $EXT_WHOLE partition sequence is '$EXT_SEQUENCE', expected 'EFI CS:$EXTERNAL_VOLUME_NAME BOOT CS:$UBUNTU_VOLUME_NAME BOOT' before phase S, that sequence with one APFS Monterey partition between the $EXTERNAL_VOLUME_NAME and $UBUNTU_VOLUME_NAME physical volumes after it, or the same with this package's JHFS+ installer partition (INSTALLER) immediately after the APFS partition after phase B"
     return
   fi
   if [ "$_seq_kind" = "post" ] && [ "$MON_ROUTE" != "own-container" ]; then
@@ -812,6 +831,11 @@ mm_layout_print() {
   echo "external1TB conversion: status ${EXT_CONVERSION_STATUS:-unreadable}, progress ${EXT_CONVERSION_PROGRESS:-unknown}; LVG free space $(mm_gb_of "$EXT_LVG_FREE_BYTES") GB ($EXT_LVG_FREE_BYTES bytes)"
   echo "Ubuntu conversion: status ${UBUNTU_CONVERSION_STATUS:-unreadable}, progress ${UBUNTU_CONVERSION_PROGRESS:-unknown} — never touched"
   echo "Apple_Boot booter partitions: count $BOOTER_COUNT, sizes:${BOOTER_SIG:- none} — accounted, never written by name"
+  if [ "${INST_COUNT:-0}" = 0 ]; then
+    echo "Installer partition: none yet (phase B carves it from the Monterey container; no removable device is used)"
+  else
+    echo "Installer partition: ${INST_PART_ID:-unknown} named '${INST_PART_NAME:-unknown}' index ${INST_PART_INDEX:-unknown}, $(mm_gb_of "$INST_PART_SIZE_BYTES") GB ($INST_PART_SIZE_BYTES bytes) on $EXT_WHOLE, immediately after the Monterey APFS partition"
+  fi
   if [ "$MON_COUNT" = 0 ]; then
     echo "Monterey volume: not provisioned"
   else
@@ -1081,8 +1105,9 @@ mm_staging_plan() {
   mm_work_route_line
   # Sudo write targets in this phase, gated in the dry run:
   # phase B installs both apps with sudo installer, copies
-  # OpenCore to the EFI partition with sudo, and erases USB
-  # media; phase A needs sudo only on the sudo-create route.
+  # OpenCore to the EFI partition with sudo, and carves/erases
+  # the installer partition; phase A needs sudo only on the
+  # sudo-create route.
   if [ "$1" = "B" ]; then
     mm_gate_admin "installing the staged apps, the EFI copy, and installer-media creation"
   elif [ "$WORK_ROUTE" = "sudo-create" ]; then

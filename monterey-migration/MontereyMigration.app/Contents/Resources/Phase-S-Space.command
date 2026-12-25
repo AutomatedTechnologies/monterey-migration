@@ -74,7 +74,7 @@ mm_completion_act() {
   mm_gate_state_writable
   mm_resolve_work_dir || mm_fail "${RESOLVE_ERROR:+$RESOLVE_ERROR }No writable staging work-dir route on $EXTERNAL_MOUNT for phases A/B. Refusing completion surgery that would strand staging; this STOP is in the dry run, before ARM. Nothing was changed."
   mm_work_route_line
-  mm_gate_admin "phases B and E (staged-app installs, EFI copy, USB erase, root patching), which follow this surgery"
+  mm_gate_admin "phases B and E (staged-app installs, EFI copy, installer partition, root patching), which follow this surgery"
   mm_work_dir_content_gate
   echo "Gate staging-content: PASS (staging work dir contents, if any, are MontereyMigration artifacts only; checked before surgery so staging cannot strand on a knowable content defect)"
   echo "Staging work dir for phases A/B: $WORK_DIR (route $WORK_ROUTE; created after phase A ARM, not written by phase S)"
@@ -294,7 +294,7 @@ echo "Gate external-free: PASS ($(mm_gb_of "$EXT_FREE_BYTES") GB free on externa
 mm_gate_state_writable
 mm_resolve_work_dir || mm_fail "${RESOLVE_ERROR:+$RESOLVE_ERROR }No writable staging work-dir route on $EXTERNAL_MOUNT for phases A/B (volume root not user-writable, no writable Academy folder, current account not admin for sudo-create). Refusing disk surgery that would strand staging; this STOP is in the dry run, before ARM. Nothing was changed."
 mm_work_route_line
-mm_gate_admin "phases B and E (staged-app installs, EFI copy, USB erase, root patching), which follow this surgery"
+mm_gate_admin "phases B and E (staged-app installs, EFI copy, installer partition, root patching), which follow this surgery"
 mm_work_dir_content_gate
 echo "Gate staging-content: PASS (staging work dir contents, if any, are MontereyMigration artifacts only; checked before surgery so staging cannot strand on a knowable content defect)"
 echo "Staging work dir for phases A/B: $WORK_DIR (route $WORK_ROUTE; created after phase A ARM, not written by phase S)"

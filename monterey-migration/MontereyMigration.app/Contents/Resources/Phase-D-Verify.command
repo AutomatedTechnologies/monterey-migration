@@ -89,3 +89,4 @@ if [ "$FAIL" -gt 0 ]; then
 fi
 echo "Phase D verdict: PASS with $WARN warning(s) and $MANUAL manual check(s) outstanding."
 echo "Rollback remains: reboot holding Option, pick Macintosh HD (Catalina, internal disk). Monterey volume deletion and OpenCore EFI removal are documented in README.md."
+echo "Installer partition cleanup gate (not run here; phase D is read-only): keeping the Install macOS Monterey partition on the external disk is the recovery route. To reclaim its 20 GB into the Monterey container after this PASS and a clean Monterey reboot through OpenCore, read identifiers live from diskutil list, then run exactly: sudo diskutil eraseVolume free none <installer-partition-id> ; sudo diskutil apfs resizeContainer <Monterey-container-store-id> 0 ; verify with diskutil apfs list that the container ceiling grew back to about 100 GB. Never eraseVolume external1TB, Ubuntu, either booter, the Monterey APFS partition, or anything internal."

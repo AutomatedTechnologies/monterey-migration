@@ -11,7 +11,7 @@ jobs:
         run: |
           out=$(printf '\n' | bash monterey-migration/MontereyMigration.app/Contents/Resources/MontereyMigration.command)
           echo "$out"
-          echo "$out" | grep -q "MontereyMigration 0.2.5"
+          echo "$out" | grep -q "MontereyMigration 0.2.6"
           echo "$out" | grep -q "No phase chosen"
       - name: Execute shipped phase S dry run (must STOP fail-closed on CI hardware)
         run: |
@@ -34,10 +34,10 @@ jobs:
           p = plistlib.load(open("monterey-migration/MontereyMigration.app/Contents/Info.plist","rb"))
           assert p["CFBundleName"] == "macOS Monterey Migration", p
           assert p["CFBundleDisplayName"] == "macOS Monterey Migration"
-          assert p["CFBundleVersion"] == p["CFBundleShortVersionString"] == "0.2.5"
+          assert p["CFBundleVersion"] == p["CFBundleShortVersionString"] == "0.2.6"
           assert p["CFBundleIdentifier"] == "com.detroitautomationacademy.monterey-migration"
-          assert "0.2.5" in p["CFBundleGetInfoString"]
+          assert "0.2.6" in p["CFBundleGetInfoString"]
           exe = open("monterey-migration/MontereyMigration.app/Contents/MacOS/MontereyMigration","rb").read()
-          assert b"MontereyMigration 0.2.5" in exe
+          assert b"MontereyMigration 0.2.6" in exe
           print("identity PASS")
           PY

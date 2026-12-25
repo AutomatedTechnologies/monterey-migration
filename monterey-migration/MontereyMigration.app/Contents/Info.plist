@@ -15,11 +15,11 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleGetInfoString</key>
-	<string>macOS Monterey Migration 0.2.5, © Detroit Automation Academy</string>
+	<string>macOS Monterey Migration 0.2.6, © Detroit Automation Academy</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.2.5</string>
+	<string>0.2.6</string>
 	<key>CFBundleVersion</key>
-	<string>0.2.5</string>
+	<string>0.2.6</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>© Detroit Automation Academy</string>
 	<key>LSMinimumSystemVersion</key>

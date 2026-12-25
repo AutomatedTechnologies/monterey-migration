@@ -1,4 +1,4 @@
-# macOS Monterey Migration — MacBookAir5,2 (0.2.5, testing)
+# macOS Monterey Migration — MacBookAir5,2 (0.2.6, testing)
 
 Detroit Automation Academy tooling for one machine: the MacBook Air
 (13-inch, Mid 2012), model MacBookAir5,2, 4 GB RAM, Intel HD
@@ -39,7 +39,8 @@ the dry run had never probed writability. Nothing was changed.
 0.2.2 is the remedy: the marker lives in the state dir bound by
 UUIDs and planned-command hash, every user-writable write target in every phase is probed
 writable in that phase's dry run before ARM, and sudo write
-targets (staged apps, EFI copy, USB erase, root patch) are
+targets (staged apps, EFI copy, installer partition, root
+patch) are
 admin-gated in the dry run,
 and the staging work dir resolves through a probed fallback
 chain (existing MontereyMigrationWork, then inside the existing
@@ -71,6 +72,23 @@ pkgutil --check-signature output for a notarization line
 Catalina never prints; the artifact was sound (pin and signer
 matched, spctl accepted / Notarized Developer ID). The gate now
 reads notarization from spctl --assess --type install -v.
+Phase A then resolved on the rig 2026-12-25 (both artifacts
+pinned and verified). Phase B 0.2.5 stopped the same day: it
+demanded a removable installer device of at least 16 GB, an
+artificial barrier — the 1 TB disk already in play holds the
+target container, the EFI partition, and 642 GB free staging.
+0.2.6 is the remedy: installer media is a 20 GB JHFS+ partition
+carved from the Monterey container on that same disk (the
+container shrinks 100 GB to 80 GB; the target volume keeps
+about 79 GB free against the 60 GB floor). No removable device
+is required, asked for, or accepted. The media partition is
+JHFS+, never an APFS volume: createinstallmedia rejects APFS
+volumes ("APFS disks may not be used as bootable install
+media"). 0.2.6 also repairs the .command executable bit at the
+mechanism: the zip carries mode 0100755 for every .command
+(gate-asserted on the assembled bytes), and the launcher
+restores +x on the bundled scripts before opening Terminal, so
+an extractor that drops Unix modes cannot strand the menu.
 The verdict is the owner's read-back.
 
 ## The rig layout this package verifies (2026-12-20 inventory)
@@ -102,6 +120,13 @@ names and order below are what the gates verify.
   volume, holding the Monterey container and volume. The booter
   that followed external1TB may move to the other side of the new
   partition; both orders are accepted, everything else must match.
+- After phase B, one Apple_HFS (JHFS+) installer partition of
+  about 20 GB sits immediately after the Monterey APFS
+  partition — named MontereyInstaller before createinstallmedia,
+  Install macOS Monterey after it — and the Monterey container
+  ceiling is about 80 GB. That partition, in that position, with
+  either name, is the only plain HFS partition the gates accept
+  on this disk; anything else STOPs.
 
 ## Permanent flags — read before ARM
 
@@ -234,22 +259,31 @@ Monterey is provisioned stop plainly: run phase S first.
   staging budget, backup reporting). Type ARM to download both
   pinned artifacts into the staging work dir and verify size,
   hash, and signature. No partition or system change.
-- **Phase B — installer media and OpenCore.** Dry run first. You
-  name the exact USB device (16–256 GB, external, USB protocol);
-  the script fingerprints it, resolves the mounted USB volume and
-  verifies in the dry run, before ARM, that the volume belongs to
-  that fingerprinted device. A blank USB device with no mounted
-  volume is formatted by the script itself after ARM and the
-  typed device confirmation (`diskutil eraseDisk JHFS+
-  USBINSTALL GPT <device>`, that device only) — no Disk Utility
+- **Phase B — installer media and OpenCore.** Dry run first.
+  No removable device is used: installer media goes on the
+  external 1 TB disk already in play. The dry run states the
+  exact carve — shrink the Monterey container (100 GB class)
+  to 80 GB with `diskutil apfs resizeContainer <container
+  store> 80g JHFS+ MontereyInstaller 0`, adding one 20 GB
+  JHFS+ partition named MontereyInstaller immediately after
+  the container partition — and gates the floor: the Monterey
+  target must keep at least 60 GB free in its container after
+  the carve (about 79 GB on this rig), or phase B STOPs with
+  the numbers before ARM. A partition left by a prior phase B
+  run (MontereyInstaller, or Install macOS Monterey after
+  media creation) is fingerprinted in the dry run — identifier,
+  name, whole disk, location, JHFS+ filesystem, 16–24 GB size
+  class, never the target volume identifier — and reused;
+  no other volume is ever auto-picked, and no Disk Utility
   step is assigned. After ARM and a second typed confirmation
-  naming the exact device, phase B re-verifies both artifacts,
-  installs the pinned installer app and OpenCore-Patcher.app to
-  external1TB staging and gates their versions, builds OpenCore
-  with the OCLP command line (`--build --model MacBookAir5,2
-  --disable_sip --disable_smb`), gates the built config.plist
-  semantics (SecureBootModel Disabled, csr-active-config bytes
-  03080000) and a firmware boot path
+  naming the exact installer partition, phase B re-verifies
+  both artifacts, installs the pinned installer app and
+  OpenCore-Patcher.app to external1TB staging and gates their
+  versions, builds OpenCore with the OCLP command line
+  (`--build --model MacBookAir5,2 --disable_sip
+  --disable_smb`), gates the built config.plist semantics
+  (SecureBootModel Disabled, csr-active-config bytes 03080000)
+  and a firmware boot path
   (System/Library/CoreServices/boot.efi or EFI/BOOT/BOOTx64.efi)
   before any EFI copy, then installs the built EFI payload onto
   the external physical disk's EFI partition (mount, copy,
@@ -260,12 +294,18 @@ Monterey is provisioned stop plainly: run phase S first.
   gate, because accumulation on the 209.7 MB EFI partition can
   fill it mid-copy; a pre-existing EFI/BOOT is moved aside only
   when the build contains EFI/BOOT, otherwise left untouched),
-  copies
-  MontereyMigration.app into the work dir, re-verifies the USB
-  fingerprint immediately before `createinstallmedia` erases that
-  device and only that device, and reuses the Monterey volume
-  phase S provisioned. Phase B never adds a volume and never
-  changes a partition.
+  copies MontereyMigration.app into the work dir, carves the
+  installer partition if none exists (layout re-read and
+  compared immediately before resizeContainer; read-back after
+  it proves exactly one MontereyInstaller partition, target
+  volume identifier unchanged, both CoreStorage stacks
+  unchanged, floor still met), re-verifies the installer
+  partition fingerprint immediately before `createinstallmedia`
+  erases that partition and only that partition, and read-back
+  verifies the volume renamed Install macOS Monterey with the
+  installer app and a boot.efi at its root. The Monterey target
+  volume is reused, never erased, and never given to
+  createinstallmedia. Phase B never erases a whole disk.
 - **Phase C — boot selection only.** PHASE-C.md, screen by
   screen: Option-boot EFI Boot on the external disk, pick Install
   macOS Monterey in the OpenCore picker, install to the Monterey
@@ -340,9 +380,18 @@ typed OVERRIDE, logged in the state file.
   internal container. Deleting Monterey does not grow external1TB
   back; the 100 GB stays unallocated until an owner-ruled
   operation reclaims it. This package does not automate removal.
-- **USB installer media** can be erased or repurposed after phase
-  D passes; keeping it is the recovery route for reinstalling
-  Monterey.
+- **Installer partition reclaim** after phase D passes and
+  Monterey has rebooted cleanly through OpenCore: keeping the
+  Install macOS Monterey partition is the recovery route for
+  reinstalling Monterey. To reclaim its 20 GB into the Monterey
+  container instead, read identifiers live from `diskutil list`
+  (never from memory or an old log), then run exactly:
+  `sudo diskutil eraseVolume free none <installer-partition-id>`
+  followed by
+  `sudo diskutil apfs resizeContainer <Monterey-container-store-id> 0`
+  and verify with `diskutil apfs list` that the Monterey
+  container ceiling grew back to about 100 GB. Phase D prints
+  this gate; no phase runs it automatically.
 - **Staging cleanup** after phase D passes: the work dir and
   staged apps on external1TB (about 25 GB) may be deleted by
   hand. Keep OpenCore-Patcher.pkg or the staged app if you want
@@ -363,7 +412,8 @@ typed OVERRIDE, logged in the state file.
   side effect; it can prompt in a GUI window after future
   updates. That window is not this package's route.
 - The resizeStack APFS triplet, OCLP `--build` on Catalina,
-  createinstallmedia, and `--patch_sys_vol` on this rig are
+  the resizeContainer installer carve, createinstallmedia on
+  the carved JHFS+ partition, and `--patch_sys_vol` on this rig are
   rig-unproven until run; every phase fails closed.
 
 ## State and logs
@@ -381,6 +431,6 @@ volume root from 0.2.1, if one ever exists, still guards.
 
 Off-machine gate tests use environment hooks that are inert
 unless `~/.academy-monterey-migration-test-mode` exists. Never
-create that marker on the rig. `MONTEREY_USB_DEVICE` and
-`MONTEREY_USB_VOLUME` are documented owner inputs, fingerprinted
-and verified before ARM either way.
+create that marker on the rig. There are no owner device
+inputs: no phase asks for, or accepts, a removable-media
+device.

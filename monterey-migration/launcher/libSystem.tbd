@@ -7,5 +7,5 @@ uuids:
 install-name:    '/usr/lib/libSystem.B.dylib'
 exports:
   - targets:         [ x86_64-macos ]
-    symbols:         [ __NSGetExecutablePath, _environ, _exit, _posix_spawn, _waitpid, dyld_stub_binder ]
+    symbols:         [ __NSGetExecutablePath, _chmod, _environ, _exit, _posix_spawn, _waitpid, dyld_stub_binder ]
 ...

@@ -1,7 +1,8 @@
 # PIN — runtime-fetched artifacts (never redistributed)
 
-Package version 0.2.5 (2026-12-24, spctl notarization-gate
-remedy; pins unchanged, signature gate changed as below). Pins below
+Package version 0.2.6 (2026-12-25, installer-media remedy:
+media partition carved on the external 1 TB disk, no removable
+device; pins unchanged). Pins below
 are unchanged from 0.1.0/0.2.0; phases S, C, and D fetch nothing.
 Pinned 2026-12-19 from researcher-verified primary sources. The
 phase scripts enforce every pin at runtime on the rig. A mismatch

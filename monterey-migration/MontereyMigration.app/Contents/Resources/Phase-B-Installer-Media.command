@@ -3,7 +3,7 @@
 # Dry run first. Phase B runs only after phase S provisioned the
 # Monterey container; before that it STOPs plainly directing the
 # owner to phase S first. After ARM (and a second typed
-# confirmation naming the exact USB device), this phase:
+# confirmation naming the exact installer partition), this phase:
 #   1. re-verifies both phase A artifacts (pins + signatures),
 #   2. installs the pinned InstallAssistant.pkg over any pre-existing
 #      app at the staging installer-app path, and verifies its
@@ -25,21 +25,35 @@
 # with installer -target /Volumes/external1TB, never on the
 # internal Catalina container with its about 12.7 GB not allocated
 # and never on the Monterey volume.
-#   4. re-verifies the USB device fingerprint immediately before
-#      createinstallmedia erases that USB device — and only that device,
-#   5. verifies and reuses the Monterey APFS volume phase S
-#      provisioned in its own external container. Phase B never
-#      adds a volume: no addVolume, no partition change.
+#   4. creates the installer-media partition on the external
+#      1 TB disk already in play — no removable device is
+#      required, asked for, or accepted. The Monterey APFS
+#      container (100 GB class, target volume empty) is shrunk
+#      by 20 GB with diskutil apfs resizeContainer, adding one
+#      JHFS+ partition named MontereyInstaller immediately after
+#      the container partition. createinstallmedia rejects APFS
+#      volumes ("APFS disks may not be used as bootable install
+#      media"), so the media partition is JHFS+, never an APFS
+#      volume inside the target container. A partition left by a
+#      prior phase B run (MontereyInstaller, or Install macOS
+#      Monterey after media creation) is reused and re-erased by
+#      createinstallmedia only after identity checks; no other
+#      volume is ever auto-picked.
+#   5. re-verifies the installer partition fingerprint
+#      immediately before createinstallmedia erases that
+#      partition — and only that partition — then read-back
+#      verifies the renamed Install macOS Monterey volume and
+#      its bootable content.
+#   6. verifies and reuses the Monterey APFS volume phase S
+#      provisioned in its own external container. The target
+#      volume is never erased, never given to createinstallmedia,
+#      and must still have at least 60 GB free in its container
+#      after the 20 GB carve, or phase B STOPs with the numbers.
 # It never erases a whole disk and never touches the internal
-# disk, the Ubuntu stack, either booter, or the Catalina volume.
-# Its only external1TB writes are the two staged apps under
-# external1TB/Applications. The USB device is never auto-picked:
-# set MONTEREY_USB_DEVICE to the whole-disk identifier after
-# reading the candidate list this script prints. Ambiguity is a
-# STOP. The USB volume createinstallmedia will erase is resolved
-# and verified to belong to that fingerprinted device in the dry
-# run, before ARM, whether it was auto-discovered or named by
-# MONTEREY_USB_VOLUME.
+# disk, the external1TB stack, the Ubuntu stack, or either
+# booter. Its only external1TB writes are the two staged apps
+# under external1TB/Applications, the OpenCore build folder, and
+# a copy of MontereyMigration.app for phases E and D.
 set -u
 RES="$(cd "$(dirname "$0")" && pwd)"
 . "$RES/lib/common.sh"
@@ -48,112 +62,64 @@ mm_gates_ab
 
 OCLP_PKG="$WORK_DIR/OpenCore-Patcher.pkg"
 INSTALLER_PKG="$WORK_DIR/InstallAssistant.pkg"
-USB_DEVICE="${MONTEREY_USB_DEVICE:-}"
 
-# --- USB device fingerprint (read-only) ---
-# Prints candidate external whole disks, then requires an explicit
-# device. Fingerprint: identifier, media name, size bytes, protocol,
-# location. Re-verified immediately before the erase.
-usb_fingerprint() { # $1 device; sets FP_* globals or STOPs
-  _info=$(diskutil info "$1" 2>/dev/null) || mm_fail "diskutil cannot read $1. Refusing to guess a device. Nothing was changed."
-  FP_ID=$(info_field "$_info" "Device Identifier")
-  FP_WHOLE=$(info_field "$_info" "Part of Whole")
-  FP_LOCATION=$(info_field "$_info" "Device Location")
-  FP_PROTOCOL=$(info_field "$_info" "Protocol")
-  FP_MEDIA=$(info_field "$_info" "Device / Media Name")
-  _size_field=$(info_field "$_info" "Disk Size")
-  FP_SIZE_BYTES=$(printf '%s' "$_size_field" | awk -F'[()]' '{print $2}' | awk '{print $1}')
-  case "$FP_SIZE_BYTES" in ''|*[!0-9]*) FP_SIZE_BYTES=0 ;; esac
-  FP_SIZE_GB=$(( FP_SIZE_BYTES / 1000000000 ))
-  echo "USB candidate fingerprint: device=$1 id=${FP_ID:-unknown} whole=${FP_WHOLE:-unknown} location=${FP_LOCATION:-unknown} protocol=${FP_PROTOCOL:-unknown} media='${FP_MEDIA:-unknown}' size=${FP_SIZE_GB} GB ($FP_SIZE_BYTES bytes)"
-  [ -n "$FP_ID" ] || mm_fail "Cannot identify $1. Refusing. Nothing was changed."
-  case "$FP_ID" in
-    *s[0-9]*) mm_fail "$1 is a partition ($FP_ID), not a whole disk. Name the whole disk by its /dev/diskN identifier. Nothing was changed." ;;
+# --- Installer partition plan (dry run, pre-ARM) ---
+# Exactly two states are accepted: no installer partition yet
+# (phase B carves one after ARM), or exactly one recognized
+# installer partition from a prior run (reused). Anything else
+# STOPs here, before ARM.
+INST_PLAN=""
+INST_CONFIRM_NAME=""
+NEW_CEILING_GB=0
+verify_installer_partition() { # $1 partition id; sets INST_FP or STOPs
+  _ii=$(diskutil info "$1" 2>/dev/null) || mm_fail "diskutil cannot read installer partition $1. Refusing to aim the erase at an unreadable partition. Nothing was changed."
+  _iid=$(info_field "$_ii" "Device Identifier")
+  _iwhole=$(info_field "$_ii" "Part of Whole")
+  _iloc=$(info_field "$_ii" "Device Location")
+  _iname=$(info_field "$_ii" "Volume Name")
+  _ifs=$(info_field "$_ii" "File System Personality")
+  _isize=$(mm_bytes_in "$(info_field "$_ii" "Disk Size")")
+  case "$_isize" in ''|*[!0-9]*) _isize=0 ;; esac
+  _imount=$(info_field "$_ii" "Mount Point")
+  echo "Installer partition fingerprint: id=${_iid:-unknown} name='${_iname:-unknown}' whole=${_iwhole:-unknown} location=${_iloc:-unknown} filesystem='${_ifs:-unknown}' size=$(mm_gb_of "$_isize") GB ($_isize bytes) mount='${_imount:-none}'"
+  [ "$_iid" = "$1" ] || mm_fail "Installer partition reports Device Identifier '${_iid:-unknown}', not $1 from the layout inventory. Refusing. Nothing was changed."
+  [ "$_iid" != "$MON_VOLUME_ID" ] || mm_fail "Installer partition $1 is the Monterey target volume $MON_VOLUME_ID. Refusing: createinstallmedia never touches the target volume. Nothing was changed."
+  [ "$_iid" != "$MON_PHYS_ID" ] && [ "$_iid" != "$EXT_EFI_ID" ] && \
+  [ "$_iid" != "$EXT_PV_ID" ] && [ "$_iid" != "$UBUNTU_PV_ID" ] && \
+  [ "$_iid" != "$EXT_LV_ID" ] && [ "$_iid" != "$UBUNTU_LV_ID" ] || \
+    mm_fail "Installer partition $1 collides with a protected identifier (Monterey container store $MON_PHYS_ID, EFI $EXT_EFI_ID, external1TB PV $EXT_PV_ID, Ubuntu PV $UBUNTU_PV_ID, logical volumes $EXT_LV_ID/$UBUNTU_LV_ID). Refusing. Nothing was changed."
+  [ "$_iwhole" = "$EXT_WHOLE" ] || mm_fail "Installer partition $1 reports Part of Whole '${_iwhole:-unknown}', not the external 1 TB disk $EXT_WHOLE. Refusing to erase a partition on another disk. Nothing was changed."
+  [ "$_iloc" = "External" ] || mm_fail "Installer partition $1 reports Device Location '${_iloc:-unknown}', not External. Refusing. Nothing was changed."
+  case "$_iname" in
+    "$INSTALLER_PART_NAME"|"$INSTALLER_MEDIA_NAME") : ;;
+    *) mm_fail "Installer partition $1 is named '${_iname:-unknown}', not '$INSTALLER_PART_NAME' or '$INSTALLER_MEDIA_NAME'. Refusing to erase a partition this package did not create. Nothing was changed." ;;
   esac
-  [ "$FP_LOCATION" = "External" ] || mm_fail "$1 reports Device Location '${FP_LOCATION:-unknown}', not External. Refusing to erase a non-external device. Nothing was changed."
-  [ "$FP_PROTOCOL" = "USB" ] || mm_fail "$1 reports Protocol '${FP_PROTOCOL:-unknown}', not USB. Installer media must be a USB device. Nothing was changed."
-  # BOOT_WHOLE and the container identifiers are synthesized disks
-  # and the LV identifiers are virtual disks, not physical disks;
-  # comparing them here refuses a device that somehow reports one
-  # of those identifiers. The physical guards are location
-  # External and USB protocol above, inequality with the external
-  # data disk and the internal disk below, and the size-class
-  # refusal after them. Layout is always verified by this point:
-  # phase B does not reach the USB prompt before Monterey is
-  # provisioned and the full layout passes.
-  [ "$FP_ID" != "$BOOT_WHOLE" ] || mm_fail "$1 reports the boot container identifier ($BOOT_WHOLE). Refusing. Nothing was changed."
-  [ "$FP_ID" != "$EXT_WHOLE" ] || mm_fail "$1 is the external data disk $EXT_WHOLE holding the external1TB stack, the Monterey container, and the Ubuntu stack. Refusing to erase it. Nothing was changed."
-  [ "$FP_ID" != "$INTERNAL_WHOLE" ] || mm_fail "$1 is the internal disk $INTERNAL_WHOLE holding Catalina. Refusing. Nothing was changed."
-  [ "$FP_ID" != "$TARGET_CONTAINER" ] || mm_fail "$1 reports the Monterey container identifier ($TARGET_CONTAINER). Refusing. Nothing was changed."
-  [ "$FP_ID" != "$EXT_LV_ID" ] && [ "$FP_ID" != "$UBUNTU_LV_ID" ] || mm_fail "$1 reports a CoreStorage logical volume identifier ($FP_ID). Refusing. Nothing was changed."
-  # A further guard: refuse any device whose size class matches the
-  # 1 TB external data disk.
-  [ "$FP_SIZE_GB" -lt 900 ] || mm_fail "$1 is ${FP_SIZE_GB} GB — the size class of the external data disk. Refusing to erase it. Nothing was changed."
-  [ "$FP_SIZE_GB" -ge 16 ] || mm_fail "$1 is ${FP_SIZE_GB} GB; Monterey installer media needs a USB device of at least 16 GB. Nothing was changed."
-  [ "$FP_SIZE_GB" -le 256 ] || mm_fail "$1 is ${FP_SIZE_GB} GB; refusing to erase a device over 256 GB as installer media. Nothing was changed."
+  [ "$_ifs" = "Journaled HFS+" ] || mm_fail "Installer partition $1 filesystem is '${_ifs:-unknown}', not Journaled HFS+. createinstallmedia requires a JHFS+ media partition and rejects APFS volumes. Refusing. Nothing was changed."
+  _igb=$(mm_gb_of "$_isize")
+  [ "$_igb" -ge 16 ] && [ "$_igb" -le 24 ] || mm_fail "Installer partition $1 is ${_igb} GB ($_isize bytes), outside the 16-24 GB class of this package's ${INSTALLER_PART_GB} GB media partition. Refusing to erase it. Nothing was changed."
+  INST_FP="$_iid|$_iname|$_isize|$_iwhole|$_ifs"
+  INST_MOUNT="$_imount"
+  INST_NAME_SEEN="$_iname"
 }
-
-if [ -z "$USB_DEVICE" ]; then
-  echo "External disks visible to diskutil (read-only listing):"
-  diskutil list external 2>/dev/null || diskutil list 2>/dev/null || true
-  printf "Type the exact whole-disk USB device createinstallmedia may erase (its /dev/diskN identifier), anything else to stop: "
-  IFS= read -r USB_DEVICE || USB_DEVICE=""
-  case "$USB_DEVICE" in
-    /dev/disk[0-9]*) : ;;
-    *) mm_fail "No USB device named ('$USB_DEVICE'). Ambiguity is a STOP: name the exact whole-disk USB device (16-256 GB), or set MONTEREY_USB_DEVICE=/dev/diskN before running. Nothing was changed." ;;
-  esac
+if [ "$INST_COUNT" = 0 ]; then
+  _ceil_gb=$(mm_gb_of "$MON_CEILING_BYTES")
+  NEW_CEILING_GB=$(( _ceil_gb - INSTALLER_PART_GB ))
+  _free_after=$(( MON_FREE_BYTES - INSTALLER_PART_GB * 1000000000 ))
+  echo "Installer partition plan: none exists yet. After ARM, phase B will shrink the Monterey container $MON_CONTAINER (physical store $MON_PHYS_ID, ${_ceil_gb} GB ceiling, $(mm_gb_of "$MON_FREE_BYTES") GB free) to ${NEW_CEILING_GB} GB and add one ${INSTALLER_PART_GB} GB JHFS+ partition named $INSTALLER_PART_NAME immediately after it, on external disk $EXT_WHOLE. Exact command: sudo diskutil apfs resizeContainer $MON_PHYS_ID ${NEW_CEILING_GB}g JHFS+ $INSTALLER_PART_NAME 0"
+  [ "$_ceil_gb" -ge 95 ] && [ "$_ceil_gb" -le 105 ] || mm_fail "Monterey container ceiling is ${_ceil_gb} GB ($MON_CEILING_BYTES bytes), outside the recorded 100 GB class, and no installer partition exists. Refusing to shrink an unexpected container; report the layout lines above exactly. Nothing was changed."
+  [ "$_free_after" -ge $(( MIN_FREE_GB * 1000000000 )) ] || mm_fail "Carving the ${INSTALLER_PART_GB} GB installer partition would leave $(mm_gb_of "$_free_after") GB free in the Monterey container, below the ${MIN_FREE_GB} GB floor (container free now $(mm_gb_of "$MON_FREE_BYTES") GB, $MON_FREE_BYTES bytes). STOP with numbers; freeing space is an owner ruling. Nothing was changed."
+  echo "Gate installer-partition: PLAN (carve ${INSTALLER_PART_GB} GB JHFS+ $INSTALLER_PART_NAME from container $MON_CONTAINER; Monterey target keeps $(mm_gb_of "$_free_after") GB free against the ${MIN_FREE_GB} GB floor; no removable device is used)"
+  INST_PLAN="carve"
+  INST_CONFIRM_NAME="$INSTALLER_PART_NAME"
+elif [ "$INST_COUNT" = 1 ]; then
+  verify_installer_partition "$INST_PART_ID"
+  echo "Gate installer-partition: PASS (prior-run partition $INST_PART_ID named '$INST_NAME_SEEN' on $EXT_WHOLE will be reused and re-erased by createinstallmedia only; Monterey container $MON_CONTAINER keeps $(mm_gb_of "$MON_FREE_BYTES") GB free against the ${MIN_FREE_GB} GB floor)"
+  INST_PLAN="reuse"
+  INST_CONFIRM_NAME="$INST_NAME_SEEN"
+  INST_FP_SAVED="$INST_FP"
+else
+  mm_fail "Found $INST_COUNT installer partitions on $EXT_WHOLE, expected at most 1. Ambiguous erase target — refusing to pick one. Nothing was changed."
 fi
-usb_fingerprint "$USB_DEVICE"
-FP_SAVED="$FP_ID|$FP_MEDIA|$FP_SIZE_BYTES|$FP_PROTOCOL|$FP_LOCATION"
-
-# --- Resolve and verify the USB volume to erase (dry run, pre-ARM) ---
-# Every source of USB_VOLUME (MONTEREY_USB_VOLUME env value and
-# auto-discovery) is verified the same way: diskutil must report the
-# volume's Part of Whole as the fingerprinted USB device. A typo
-# naming another mounted volume (for example external1TB) STOPs here,
-# before ARM, before any install, and createinstallmedia never runs.
-verify_usb_volume() { # $1 volume path
-  [ -d "$1" ] || mm_fail "USB volume '$1' is not a mounted volume directory. Refusing to aim the erase at it. Nothing was changed."
-  _vi=$(diskutil info "$1" 2>/dev/null) || mm_fail "diskutil cannot read USB volume '$1'. Refusing to aim the erase at an unreadable volume. Nothing was changed."
-  _vwhole=$(info_field "$_vi" "Part of Whole")
-  _vid=$(info_field "$_vi" "Device Identifier")
-  [ "$_vwhole" = "$FP_ID" ] || mm_fail "USB volume '$1' does not belong to the fingerprinted USB device: diskutil reports Part of Whole '${_vwhole:-unknown}' (volume ${_vid:-unknown}), not $FP_ID ($USB_DEVICE, $FP_MEDIA). Refusing to erase a volume on another disk; check for a typo — external1TB, Catalina, and every other mounted volume are never erase targets. Nothing was changed."
-  echo "Gate USB-volume: PASS ($1 is ${_vid:-unknown} on $FP_ID, the fingerprinted USB device)"
-}
-resolve_usb_volume() {
-  USB_NEEDS_FORMAT=0
-  USB_VOLUME="${MONTEREY_USB_VOLUME:-}"
-  if [ -n "$USB_VOLUME" ]; then
-    verify_usb_volume "$USB_VOLUME"
-    return
-  fi
-  _found=""; _found_list=""; _count=0
-  for _v in "$VOLUMES_DIR"/*; do
-    [ -d "$_v" ] || continue
-    _vi=$(diskutil info "$_v" 2>/dev/null) || continue
-    if [ "$(info_field "$_vi" "Part of Whole")" = "$FP_ID" ]; then
-      _found="$_v"; _found_list="$_found_list $_v"; _count=$(( _count + 1 ))
-    fi
-  done
-  if [ "$_count" = 0 ]; then
-    # Blank or unformatted USB: no GUI step is assigned. The dry
-    # run plans a scripted eraseDisk of the fingerprinted device
-    # only, after ARM and the typed device confirmation, and the
-    # resulting volume is verified against the fingerprint before
-    # createinstallmedia.
-    USB_NEEDS_FORMAT=1
-    USB_VOLUME="$VOLUMES_DIR/USBINSTALL"
-    echo "Gate USB-volume: PLAN (0 mounted volumes on $USB_DEVICE; after ARM and typed device confirmation this script will run exactly: diskutil eraseDisk JHFS+ USBINSTALL GPT $USB_DEVICE — that device only — then verify $USB_VOLUME belongs to $FP_ID before createinstallmedia)"
-    return
-  fi
-  if [ "$_count" != 1 ]; then
-    mm_fail "Found $_count mounted volumes on $USB_DEVICE ($FP_MEDIA):$_found_list — exactly 1 is required to name the erase target unambiguously, and this is checked now, in the dry run, before ARM. Remedy: eject or unmount the volumes on that USB device you do not intend to erase, or set MONTEREY_USB_VOLUME=/Volumes/NAME to one mounted volume on $USB_DEVICE (it is verified against the fingerprint before ARM either way), then re-run phase B. Nothing was changed."
-  fi
-  USB_VOLUME="$_found"
-  verify_usb_volume "$USB_VOLUME"
-}
-resolve_usb_volume
-echo "USB volume to erase: $USB_VOLUME on $USB_DEVICE"
 
 # Target volume check, before ARM. The space gate already proved
 # exactly one Monterey volume in its own external container in the
@@ -163,22 +129,26 @@ _minfo=$(diskutil info "$MON_VOLUME_ID" 2>/dev/null) || mm_fail "Monterey volume
 _mcontainer=$(info_field "$_minfo" "APFS Container")
 [ "$_mcontainer" = "$MON_CONTAINER" ] || mm_fail "Monterey volume $MON_VOLUME_ID reports APFS Container ${_mcontainer:-unknown}, not $MON_CONTAINER from the layout inventory. Ambiguous — refusing. Nothing was changed."
 VOLUME_CONTAINER="$MON_CONTAINER"; VOLUME_ID="$MON_VOLUME_ID"
-echo "Gate target-volume: PASS (Monterey volume $VOLUME_ID provisioned by phase S in its own external container $VOLUME_CONTAINER, physical store $MON_PHYS_ID on $EXT_WHOLE; phase B will reuse it and will not run addVolume)"
+echo "Gate target-volume: PASS (Monterey volume $VOLUME_ID provisioned by phase S in its own external container $VOLUME_CONTAINER, physical store $MON_PHYS_ID on $EXT_WHOLE; phase B reuses it, never erases it, and never gives it to createinstallmedia)"
 
-[ ! -L "$USB_VOLUME" ] || mm_fail "USB volume $USB_VOLUME is a symlink. Refusing to erase through a redirect. Nothing was changed."
 echo "OpenCore will be built by the OCLP command line and installed to EFI partition $EXT_EFI_ID on external physical disk $EXT_WHOLE; no OCLP GUI step exists."
 echo "Phase A artifacts expected in $WORK_DIR on $STAGING_ROUTE (presence and pinned size checked now in the dry run; hash and signature re-verified after ARM, before any write)."
 [ -f "$OCLP_PKG" ] && [ ! -L "$OCLP_PKG" ] && [ "$(file_size "$OCLP_PKG")" = "$OCLP_SIZE" ] || mm_fail "OpenCore-Patcher.pkg is missing, symlinked, or not the pinned $OCLP_SIZE bytes at $OCLP_PKG. Run phase A first. Nothing was changed."
 [ -f "$INSTALLER_PKG" ] && [ ! -L "$INSTALLER_PKG" ] && [ "$(file_size "$INSTALLER_PKG")" = "$INSTALLER_SIZE" ] || mm_fail "InstallAssistant.pkg is missing, symlinked, or not the pinned $INSTALLER_SIZE bytes at $INSTALLER_PKG. Run phase A first. Nothing was changed."
 echo "Gate artifacts-present: PASS (both pinned packages present at exact size in $WORK_DIR)"
 echo "Installer app will be staged at $INSTALLER_APP (installer -target $INSTALL_TARGET); OpenCore-Patcher.app at $OCLP_APP."
-VOLUME_PLAN="reuse the existing Monterey volume $VOLUME_ID in container $VOLUME_CONTAINER (no addVolume, no partition change)"
-if ! mm_arm "install the Monterey installer app to $INSTALLER_APP and OpenCore-Patcher.app to $OCLP_APP (staging route $STAGING_ROUTE), build OpenCore by command line for $EXPECTED_MODEL and install it to EFI partition $EXT_EFI_ID on external physical disk $EXT_WHOLE, ERASE USB volume $USB_VOLUME on device $USB_DEVICE ($FP_MEDIA, ${FP_SIZE_GB} GB) as Monterey installer media, and $VOLUME_PLAN. The internal disk, Ubuntu stack, booters, and Catalina volume are not touched; external1TB writes are the staged apps, the OpenCore build folder, and a copy of MontereyMigration.app for phases E and D."; then
+VOLUME_PLAN="reuse the existing Monterey volume $VOLUME_ID in container $VOLUME_CONTAINER (target volume never erased)"
+if [ "$INST_PLAN" = "carve" ]; then
+  MEDIA_PLAN="shrink Monterey container $MON_CONTAINER (physical store $MON_PHYS_ID) to ${NEW_CEILING_GB} GB, adding one ${INSTALLER_PART_GB} GB JHFS+ partition named $INSTALLER_PART_NAME on external disk $EXT_WHOLE, then ERASE that partition only as Monterey installer media"
+else
+  MEDIA_PLAN="ERASE the existing installer partition $INST_PART_ID named '$INST_CONFIRM_NAME' on external disk $EXT_WHOLE only, as Monterey installer media"
+fi
+if ! mm_arm "install the Monterey installer app to $INSTALLER_APP and OpenCore-Patcher.app to $OCLP_APP (staging route $STAGING_ROUTE), build OpenCore by command line for $EXPECTED_MODEL and install it to EFI partition $EXT_EFI_ID on external physical disk $EXT_WHOLE, $MEDIA_PLAN, and $VOLUME_PLAN. No removable device is used. The internal disk, external1TB stack, Ubuntu stack, and booters are not touched; external1TB writes are the staged apps, the OpenCore build folder, and a copy of MontereyMigration.app for phases E and D."; then
   exit 0
 fi
-printf "Second confirmation: type the exact device identifier %s to authorize erasing it: " "$USB_DEVICE"
+printf "Second confirmation: type the exact installer partition name %s to authorize erasing that partition only: " "$INST_CONFIRM_NAME"
 IFS= read -r _confirm || _confirm=""
-[ "$_confirm" = "$USB_DEVICE" ] || mm_fail "Device confirmation did not match $USB_DEVICE. Nothing was changed."
+[ "$_confirm" = "$INST_CONFIRM_NAME" ] || mm_fail "Installer partition confirmation did not match '$INST_CONFIRM_NAME'. Nothing was changed."
 
 # --- Ensure staging work dir (route probed in dry run) ---
 mm_ensure_work_dir
@@ -434,27 +404,80 @@ _staged_ver=$(app_short_version "$WORK_DIR/MontereyMigration.app")
 [ "$_staged_ver" = "$MM_VERSION" ] || mm_fail "Staged MontereyMigration.app version is '${_staged_ver:-unreadable}', not $MM_VERSION. STOP before media creation."
 echo "Gate staged-app: PASS (MontereyMigration.app $MM_VERSION copied to $WORK_DIR and read back for phases E and D on Monterey)"
 
-# --- Re-verify fingerprint immediately before the write ---
-usb_fingerprint "$USB_DEVICE"
-[ "$FP_ID|$FP_MEDIA|$FP_SIZE_BYTES|$FP_PROTOCOL|$FP_LOCATION" = "$FP_SAVED" ] || mm_fail "USB device fingerprint changed between the dry run and the write (was $FP_SAVED). Refusing to erase a swapped device. Nothing was erased."
-echo "Gate USB-fingerprint: PASS (unchanged immediately before write)"
-if [ "${USB_NEEDS_FORMAT:-0}" = 1 ]; then
-  echo "Formatting blank USB device exactly as planned: diskutil eraseDisk JHFS+ USBINSTALL GPT $USB_DEVICE"
-  diskutil eraseDisk JHFS+ USBINSTALL GPT "$USB_DEVICE" || mm_fail "diskutil eraseDisk on $USB_DEVICE failed. No other disk was touched. Report the output above exactly."
+# --- Installer partition: carve or reuse, then media ---
+if [ "$INST_PLAN" = "carve" ]; then
+  # Re-read the layout immediately before the carve: the
+  # container, its physical store, ceiling, and the absence of
+  # an installer partition must be exactly what the dry run
+  # gated. Any drift STOPs before resizeContainer.
+  _seq_before="$EXT_SEQUENCE"; _phys_before="$MON_PHYS_ID"
+  _ceil_before="$MON_CEILING_BYTES"; _vol_before="$MON_VOLUME_ID"
+  _extpv_before="$EXT_PV_SIZE_BYTES"; _ubpv_before="$UBUNTU_PV_SIZE_BYTES"
+  mm_layout_inventory
+  [ "$LAYOUT_OK" = 1 ] || mm_fail "Layout cannot be re-verified before the installer carve: $LAYOUT_ERROR. Refusing resizeContainer. Installer media was not created."
+  [ "$EXT_SEQUENCE" = "$_seq_before" ] && [ "$MON_PHYS_ID" = "$_phys_before" ] && \
+  [ "$MON_CEILING_BYTES" = "$_ceil_before" ] && [ "$MON_VOLUME_ID" = "$_vol_before" ] && \
+  [ "$INST_COUNT" = 0 ] || mm_fail "Layout drifted between the dry run and the installer carve (sequence '$EXT_SEQUENCE', container store $MON_PHYS_ID, ceiling $MON_CEILING_BYTES bytes, installer partitions $INST_COUNT). Refusing resizeContainer. Installer media was not created."
+  echo "Carving installer partition exactly as planned: sudo diskutil apfs resizeContainer $MON_PHYS_ID ${NEW_CEILING_GB}g JHFS+ $INSTALLER_PART_NAME 0 (admin password prompt is expected) ..."
+  sudo diskutil apfs resizeContainer "$MON_PHYS_ID" "${NEW_CEILING_GB}g" JHFS+ "$INSTALLER_PART_NAME" 0 || mm_fail "diskutil apfs resizeContainer failed. No other disk was touched. If the partition was created, re-running phase B reuses it after identity checks; report the output above exactly."
+  mm_layout_inventory
+  [ "$LAYOUT_OK" = 1 ] || mm_fail "Layout cannot be verified after the installer carve: $LAYOUT_ERROR. STOP — do not boot the installer; report the layout exactly."
+  [ "$INST_COUNT" = 1 ] && [ "$INST_PART_NAME" = "$INSTALLER_PART_NAME" ] || mm_fail "After the carve, installer partitions found: $INST_COUNT (name '${INST_PART_NAME:-none}'), expected exactly 1 named $INSTALLER_PART_NAME. STOP — installer media was not created; report exactly."
+  [ "$MON_VOLUME_ID" = "$_vol_before" ] || mm_fail "Monterey target volume identifier changed across the carve ($_vol_before to $MON_VOLUME_ID). STOP — installer media was not created; report exactly."
+  [ "$EXT_PV_SIZE_BYTES" = "$_extpv_before" ] && [ "$UBUNTU_PV_SIZE_BYTES" = "$_ubpv_before" ] || mm_fail "A CoreStorage physical volume size changed across the carve (external1TB $_extpv_before to $EXT_PV_SIZE_BYTES bytes; Ubuntu $_ubpv_before to $UBUNTU_PV_SIZE_BYTES bytes). STOP — installer media was not created; report exactly."
+  _free_gb=$(mm_gb_of "$MON_FREE_BYTES")
+  [ "$_free_gb" -ge "$MIN_FREE_GB" ] || mm_fail "After the carve the Monterey container has ${_free_gb} GB free ($MON_FREE_BYTES bytes), below the ${MIN_FREE_GB} GB floor. STOP — installer media was not created; report exactly."
+  echo "Gate installer-carve: PASS (container $MON_CONTAINER now $(mm_gb_of "$MON_CEILING_BYTES") GB ceiling, ${_free_gb} GB free; installer partition $INST_PART_ID named $INST_PART_NAME, $(mm_gb_of "$INST_PART_SIZE_BYTES") GB; target volume $MON_VOLUME_ID and both CoreStorage stacks unchanged)"
+  mm_state "PHASE_B_INSTALLER_CARVED installer_partition=$INST_PART_ID container=$MON_CONTAINER container_store=$MON_PHYS_ID ceiling_bytes=$MON_CEILING_BYTES external_whole=$EXT_WHOLE"
 fi
-verify_usb_volume "$USB_VOLUME"
 
-echo "Creating Monterey installer media on $USB_VOLUME (this erases $USB_DEVICE) ..."
-sudo "$CREATEINSTALLMEDIA" --volume "$USB_VOLUME" --nointeraction || mm_fail "createinstallmedia failed. The USB device may be partially erased; no volume was created and no other disk was touched. Re-run phase B to retry media creation."
-echo "Gate installer-media: PASS (createinstallmedia completed on $USB_DEVICE)"
-mm_state "PHASE_B_MEDIA_READY usb=$USB_DEVICE media=$FP_MEDIA size_bytes=$FP_SIZE_BYTES"
+verify_installer_partition "$INST_PART_ID"
+if [ "$INST_PLAN" = "reuse" ]; then
+  [ "$INST_FP" = "$INST_FP_SAVED" ] || mm_fail "Installer partition fingerprint changed between the dry run and the write (was $INST_FP_SAVED). Refusing to erase a swapped partition. Nothing was erased."
+  echo "Gate installer-fingerprint: PASS (unchanged immediately before write)"
+fi
+# createinstallmedia needs a mounted volume path. Mount the
+# verified partition if it is not mounted, then re-verify.
+case "$INST_MOUNT" in
+  "$VOLUMES_DIR"/*|/Volumes/*) : ;;
+  *)
+    echo "Mounting installer partition $INST_PART_ID (admin password prompt is expected) ..."
+    sudo diskutil mount "$INST_PART_ID" || mm_fail "Mounting installer partition $INST_PART_ID failed. Nothing was erased."
+    verify_installer_partition "$INST_PART_ID" ;;
+esac
+[ -d "$INST_MOUNT" ] && [ ! -L "$INST_MOUNT" ] || mm_fail "Installer partition mount point '$INST_MOUNT' is not a real directory (or is a symlink). Refusing to erase through it. Nothing was erased."
+# Final fingerprint re-verification immediately before the erase.
+verify_installer_partition "$INST_PART_ID"
+echo "Gate installer-fingerprint: PASS ($INST_PART_ID named '$INST_NAME_SEEN' on $EXT_WHOLE, mounted at $INST_MOUNT; target volume $VOLUME_ID is a different identifier and is not touched)"
 
-# --- Reuse the Monterey APFS volume (never erase, never add) ---
-echo "Reusing existing '$TARGET_VOLUME' volume $VOLUME_ID in container $VOLUME_CONTAINER; addVolume is not run and no partition changes."
+echo "Creating Monterey installer media on $INST_MOUNT (this erases installer partition $INST_PART_ID only) ..."
+sudo "$CREATEINSTALLMEDIA" --volume "$INST_MOUNT" --nointeraction || mm_fail "createinstallmedia failed. The installer partition may be partially erased; the Monterey target volume and every other partition were not touched. Re-run phase B to retry media creation on the same partition."
+# Read-back: createinstallmedia renames the volume to
+# Install macOS Monterey. Verify by partition identifier, not
+# by the old mount path.
+verify_installer_partition "$INST_PART_ID"
+[ "$INST_NAME_SEEN" = "$INSTALLER_MEDIA_NAME" ] || mm_fail "Installer media read-back FAILED: partition $INST_PART_ID is named '$INST_NAME_SEEN', not '$INSTALLER_MEDIA_NAME' after createinstallmedia. STOP — do not boot it; report exactly."
+case "$INST_MOUNT" in
+  "$VOLUMES_DIR"/*|/Volumes/*) : ;;
+  *) mm_fail "Installer media read-back FAILED: $INST_PART_ID mount point is '${INST_MOUNT:-none}' after createinstallmedia. STOP — do not boot it; report exactly." ;;
+esac
+[ -d "$INST_MOUNT/Install macOS Monterey.app" ] || mm_fail "Installer media read-back FAILED: no 'Install macOS Monterey.app' at the root of $INST_MOUNT. STOP — do not boot it; report the volume contents exactly."
+if [ -f "$INST_MOUNT/System/Library/CoreServices/boot.efi" ]; then
+  _media_boot="System/Library/CoreServices/boot.efi"
+elif [ -f "$INST_MOUNT/.IABootFiles/boot.efi" ]; then
+  _media_boot=".IABootFiles/boot.efi"
+else
+  mm_fail "Installer media read-back FAILED: no boot.efi at System/Library/CoreServices/boot.efi or .IABootFiles/boot.efi on $INST_MOUNT. STOP — do not boot it; report the volume contents exactly."
+fi
+echo "Gate installer-media: PASS (createinstallmedia completed on partition $INST_PART_ID; volume renamed '$INSTALLER_MEDIA_NAME', mounted at $INST_MOUNT, installer app and boot path $_media_boot read back)"
+mm_state "PHASE_B_MEDIA_READY installer_partition=$INST_PART_ID installer_volume=\"$INSTALLER_MEDIA_NAME\" container=$VOLUME_CONTAINER container_store=$MON_PHYS_ID external_whole=$EXT_WHOLE cleanup=\"after phase D PASS: eraseVolume free the installer partition, then apfs resizeContainer the container store to 0 to reclaim\""
+
+# --- Reuse the Monterey APFS volume (never erase) ---
+echo "Reusing existing '$TARGET_VOLUME' volume $VOLUME_ID in container $VOLUME_CONTAINER; the target volume was not erased and no partition other than the installer partition changed."
 echo "Gate target-volume: PASS ('$TARGET_VOLUME' verified in $VOLUME_CONTAINER, route $SPACE_ROUTE)"
 
 echo "Disk layout of external whole disk $EFI_WHOLE (OpenCore is on its EFI partition $EFI_ID):"
 diskutil list "$EFI_WHOLE" 2>/dev/null || true
-mm_state "PHASE_B_READY container=$VOLUME_CONTAINER boot_container=$BOOT_CONTAINER volume=$TARGET_VOLUME volume_id=$VOLUME_ID space_route=$SPACE_ROUTE staging_route=$STAGING_ROUTE work_dir=\"$WORK_DIR\" installer_app=\"$INSTALLER_APP\" oclp_app=\"$OCLP_APP\" install_target=\"$INSTALL_TARGET\" efi_partition=$EFI_ID boot_whole=$BOOT_WHOLE external_whole=$EFI_WHOLE internal_whole=$INTERNAL_WHOLE"
-echo "Phase B resolved: OpenCore installed to external EFI $EFI_ID, installer media ready, '$TARGET_VOLUME' volume ready."
+mm_state "PHASE_B_READY container=$VOLUME_CONTAINER boot_container=$BOOT_CONTAINER volume=$TARGET_VOLUME volume_id=$VOLUME_ID installer_partition=$INST_PART_ID installer_volume=\"$INSTALLER_MEDIA_NAME\" space_route=$SPACE_ROUTE staging_route=$STAGING_ROUTE work_dir=\"$WORK_DIR\" installer_app=\"$INSTALLER_APP\" oclp_app=\"$OCLP_APP\" install_target=\"$INSTALL_TARGET\" efi_partition=$EFI_ID boot_whole=$BOOT_WHOLE external_whole=$EFI_WHOLE internal_whole=$INTERNAL_WHOLE"
+echo "Phase B resolved: OpenCore installed to external EFI $EFI_ID, installer media ready on partition $INST_PART_ID ('$INSTALLER_MEDIA_NAME') on the external 1 TB disk, '$TARGET_VOLUME' volume ready. No removable device was used."
 echo "Next: PHASE-C.md — boot selection only. No OCLP GUI step exists. Do not improvise past a stop condition."

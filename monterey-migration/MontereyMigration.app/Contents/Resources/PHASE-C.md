@@ -3,7 +3,8 @@
 Preconditions: phase S resolved (Monterey container provisioned
 on the external disk), phase A verified, phase B resolved
 (OpenCore installed to the external disk EFI partition by command
-line, USB installer media ready, Monterey volume ready,
+line, installer media ready on its own JHFS+ partition on the
+external 1 TB disk, Monterey volume ready,
 MontereyMigration.app staged in the staging work dir phase B
 printed — `/Volumes/external1TB/MontereyMigrationWork`, or
 `/Volumes/external1TB/AcademyCatalinaUpgrade/MontereyMigrationWork`
@@ -17,18 +18,22 @@ Do not improvise past a stop condition; report the exact screen.
 
 ## C1. Boot the installer through OpenCore
 
-1. Shut down. Keep the external 1 TB disk and the USB installer
-   connected, and AC power plugged in.
+1. Shut down. Keep the external 1 TB disk connected — it holds
+   OpenCore, the Install macOS Monterey installer partition,
+   and the Monterey target volume — and AC power plugged in.
+   No removable installer device exists in this route.
 2. Power on holding Option until the boot picker appears.
    Expected: Macintosh HD (Catalina, internal disk), EFI Boot
    (OpenCore on the external disk), and Install macOS Monterey
-   (the USB installer) among the choices. There is no external
+   (the installer partition on the external disk) among the
+   choices. There is no external
    Catalina volume on this rig; if a picker entry suggests one,
    stop and report the exact entries.
 3. Pick EFI Boot. Expected: the OpenCore picker, listing
    Macintosh HD, Install macOS Monterey, and Monterey.
 4. Pick Install macOS Monterey. Expected: the macOS Recovery /
-   installer environment boots from USB through OpenCore. This
+   installer environment boots from the installer partition on
+   the external disk, through OpenCore. This
    takes minutes on this hardware; unaccelerated graphics are
    normal before root patches.
    Stop if: the machine boots straight to Catalina, shows a
@@ -92,7 +97,8 @@ Do not improvise past a stop condition; report the exact screen.
 
 - A target or picker entry you cannot match to Macintosh HD
   (internal Catalina), EFI Boot (external OpenCore), Install
-  macOS Monterey (USB), or Monterey (external APFS volume):
+  macOS Monterey (installer partition), or Monterey
+  (external APFS volume):
   stop, photograph or transcribe the exact entries, report.
 - Any prompt to initialize, erase, or format external1TB, Ubuntu,
   or the internal disk: decline, stop, report.
@@ -103,3 +109,26 @@ Do not improvise past a stop condition; report the exact screen.
   untouched. Monterey deletion and OpenCore EFI removal are
   command-line procedures in README.md, owner-ruled, never
   improvised from installer screens.
+
+## C4. Installer partition cleanup (after phase D passes)
+
+Keeping the Install macOS Monterey partition is the recovery
+route for reinstalling Monterey; it costs 20 GB of the
+Monterey container's original 100 GB. Reclaim is owner-ruled
+and command-line only, after phase D passes and Monterey has
+rebooted cleanly through OpenCore. Read identifiers live from
+`diskutil list` — never from memory or an old log — identify
+the JHFS+ partition named Install macOS Monterey on the
+external disk and the Monterey container's physical store,
+then run exactly:
+
+`sudo diskutil eraseVolume free none <installer-partition-id>`
+
+`sudo diskutil apfs resizeContainer <Monterey-container-store-id> 0`
+
+Verify with `diskutil apfs list` that the Monterey container
+ceiling grew back to about 100 GB and the Monterey volume is
+untouched. Never eraseVolume external1TB, Ubuntu, either
+booter, the Monterey APFS partition, or anything on the
+internal disk. No phase runs this cleanup automatically;
+phase D prints the same gate.
