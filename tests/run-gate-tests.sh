@@ -1,5 +1,5 @@
 #!/bin/bash
-# Gate tests for MontereyMigration 0.2.6 phases S/A/B/E/D + menu.
+# Gate tests for MontereyMigration 0.2.7 phases S/A/B/E/D + menu.
 # Stubbed macOS commands; fixture is the real rig inventory read
 # back 2026-12-20 02:04 EST (Catalina internal; external
 # CoreStorage stacks external1TB + Ubuntu with booters; no APFS
@@ -16,6 +16,39 @@ setup_case() {
   touch "$TMP/home/.academy-monterey-migration-test-mode"
   cat > "$TMP/bin/pkgutil" <<'EOF'
 #!/bin/bash
+# Script-free expansion fixture (0.2.7): --expand-full copies a
+# synthetic payload template into the destination, which must
+# not already exist, exactly as pkgutil requires. Defects are
+# injected with STUB_EXPAND_DEFECT / STUB_SHARED_BYTES.
+if [ "$1" = "--expand-full" ]; then
+  echo "$*" >> "$STUB_STATE/pkgutil-expand-calls"
+  if [ "${STUB_EXPAND_DEFECT:-none}" = "expand-fail" ]; then
+    echo "stub pkgutil expand failure" >&2; exit 1
+  fi
+  [ ! -e "$3" ] || { echo "expand destination exists" >&2; exit 1; }
+  mkdir -p "$3/Payload"
+  case "$2" in
+    *InstallAssistant*)
+      cp -R "$STUB_STATE/templates/installer/." "$3/Payload/"
+      app="$3/Payload/Applications/Install macOS Monterey.app"
+      case "${STUB_EXPAND_DEFECT:-none}" in
+        no-cim) rm -f "$app/Contents/Resources/createinstallmedia" ;;
+        no-shared) rm -f "$app/Contents/SharedSupport/SharedSupport.dmg" ;;
+        dup) mkdir -p "$3/Payload/elsewhere"; cp -R "$app" "$3/Payload/elsewhere/" ;;
+        missing) rm -rf "$app" ;;
+      esac
+      if [ -d "$app" ] && [ "${STUB_EXPAND_DEFECT:-none}" != "no-shared" ]; then
+        dd if=/dev/zero of="$app/Contents/SharedSupport/SharedSupport.dmg" bs=1 seek=$(( ${STUB_SHARED_BYTES:-12000000000} - 1 )) count=1 2>/dev/null
+      fi ;;
+    *OpenCore*)
+      cp -R "$STUB_STATE/templates/oclp/." "$3/Payload/"
+      if [ "${STUB_EXPAND_DEFECT:-none}" = "dup-oclp" ]; then
+        mkdir -p "$3/Payload/elsewhere"
+        cp -R "$3/Payload/Library/Application Support/Dortania/OpenCore-Patcher.app" "$3/Payload/elsewhere/"
+      fi ;;
+  esac
+  exit 0
+fi
 if [ "${STUB_SIGNER:-good}" = "bad" ]; then
   echo "Status: signed by a developer certificate issued by Apple for distribution"
   echo "Certificate Chain: Developer ID Installer: Someone Else (XXXXXXXXXX)"
@@ -31,12 +64,13 @@ EOF
   cat > "$TMP/bin/spctl" <<'EOF'
 #!/bin/bash
 # Rig-verbatim 2026-12-24: accepted / source=Notarized Developer ID
+for last; do :; done
 if [ "${STUB_SPCTL:-good}" = "bad" ]; then
-  echo "$4: rejected" >&2
+  echo "$last: rejected" >&2
   echo "source=no usable signature" >&2
   exit 3
 fi
-echo "$4: accepted" >&2
+echo "$last: accepted" >&2
 echo "source=Notarized Developer ID" >&2
 exit 0
 EOF
@@ -163,7 +197,7 @@ esac
 exit 0
 EOF
   printf '#!/bin/bash\nexec "$@"\n' > "$TMP/bin/sudo"
-  printf '#!/bin/bash\nexit 0\n' > "$TMP/bin/codesign"
+  printf '#!/bin/bash\nif [ "${STUB_CODESIGN:-good}" = "bad" ]; then echo "stub codesign rejection" >&2; exit 1; fi\nexit 0\n' > "$TMP/bin/codesign"
   printf '#!/bin/bash\necho "$*" >> "$STUB_STATE/installer-calls"\nexit 0\n' > "$TMP/bin/installer"
   cat > "$TMP/bin/defaults" <<'EOF'
 #!/bin/bash
@@ -204,7 +238,7 @@ EOF
     MONTEREY_TEST_ADMIN="yes"
     MONTEREY_VOLUMES_DIR="$TMP/volumes"
   )
-  STUB_DRIFT=0; STUB_DRIFT_FREE=0; STUB_DRIFT_CONVERSION=0; STUB_RESIZE_FAIL=0; STUB_SIGNER=good; STUB_HASH=good; STUB_OCLP_MODE=good; STUB_SPCTL=good
+  STUB_DRIFT=0; STUB_DRIFT_FREE=0; STUB_DRIFT_CONVERSION=0; STUB_RESIZE_FAIL=0; STUB_SIGNER=good; STUB_HASH=good; STUB_OCLP_MODE=good; STUB_SPCTL=good; STUB_EXPAND_DEFECT=none; STUB_SHARED_BYTES=12000000000; STUB_CODESIGN=good
 }
 
 run_phase() { # $1 script, $2 stdin
@@ -212,6 +246,7 @@ run_phase() { # $1 script, $2 stdin
     STUB_STATE="$TMP/stubstate" STUB_SIGNER="$STUB_SIGNER" STUB_HASH="$STUB_HASH" \
     STUB_DRIFT="$STUB_DRIFT" STUB_DRIFT_FREE="$STUB_DRIFT_FREE" STUB_DRIFT_CONVERSION="$STUB_DRIFT_CONVERSION" STUB_RESIZE_FAIL="$STUB_RESIZE_FAIL" \
     STUB_OCLP_MODE="$STUB_OCLP_MODE" STUB_SPCTL="$STUB_SPCTL" \
+    STUB_EXPAND_DEFECT="$STUB_EXPAND_DEFECT" STUB_SHARED_BYTES="$STUB_SHARED_BYTES" STUB_CODESIGN="$STUB_CODESIGN" \
     MONTEREY_STATE_DIR="$TMP/state" MONTEREY_WORK_DIR="$TMP/work" \
     MONTEREY_TARGET_MOUNT="$TMP/Monterey" \
     "${EXTRA[@]}" bash "$RES/$1" 2>&1
@@ -474,13 +509,20 @@ fixture_after() { # $1 F_STATE for after
   F_STATE="$1" fixture "$TMP/stubstate/after"
 }
 
+# Synthetic expanded-payload templates (0.2.7): the pkgutil stub
+# copies these trees into the expansion folder phase B creates,
+# mirroring Payload/Applications/Install macOS Monterey.app and
+# Payload/Library/Application Support/Dortania/OpenCore-Patcher.app.
+# Destination apps are NOT pre-placed; phase B must stage them.
 b_fixtures() { # $1 installer app version, $2 OCLP app version
   mkdir -p "$TMP/external1TB/MontereyMigrationWork" \
-    "$TMP/external1TB/Applications/Install macOS Monterey.app/Contents/Resources" \
-    "$TMP/external1TB/Library/Application Support/Dortania/OpenCore-Patcher.app/Contents/MacOS"
+    "$TMP/stubstate/templates/installer/Applications/Install macOS Monterey.app/Contents/Resources" \
+    "$TMP/stubstate/templates/installer/Applications/Install macOS Monterey.app/Contents/SharedSupport" \
+    "$TMP/stubstate/templates/oclp/Library/Application Support/Dortania/OpenCore-Patcher.app/Contents/MacOS"
   sparse "$TMP/external1TB/MontereyMigrationWork/OpenCore-Patcher.pkg" 738123145
   sparse "$TMP/external1TB/MontereyMigrationWork/InstallAssistant.pkg" 12409187001
-  cat > "$TMP/external1TB/Applications/Install macOS Monterey.app/Contents/Resources/createinstallmedia" <<'EOF'
+  printf 'stub-sharedsupport-placeholder\n' > "$TMP/stubstate/templates/installer/Applications/Install macOS Monterey.app/Contents/SharedSupport/SharedSupport.dmg"
+  cat > "$TMP/stubstate/templates/installer/Applications/Install macOS Monterey.app/Contents/Resources/createinstallmedia" <<'EOF'
 #!/bin/bash
 echo "$*" >> "$STUB_STATE/media-called"
 # Simulate createinstallmedia: erase+rename the installer
@@ -500,10 +542,10 @@ if [ -f "$STUB_STATE/info/$key.txt" ]; then
 fi
 echo "Install media now available"
 EOF
-  chmod +x "$TMP/external1TB/Applications/Install macOS Monterey.app/Contents/Resources/createinstallmedia"
-  write_plist "$TMP/external1TB/Applications/Install macOS Monterey.app" "$1"
-  write_plist "$TMP/external1TB/Library/Application Support/Dortania/OpenCore-Patcher.app" "$2"
-  cat > "$TMP/external1TB/Library/Application Support/Dortania/OpenCore-Patcher.app/Contents/MacOS/OpenCore-Patcher" <<'EOF'
+  chmod +x "$TMP/stubstate/templates/installer/Applications/Install macOS Monterey.app/Contents/Resources/createinstallmedia"
+  write_plist "$TMP/stubstate/templates/installer/Applications/Install macOS Monterey.app" "$1"
+  write_plist "$TMP/stubstate/templates/oclp/Library/Application Support/Dortania/OpenCore-Patcher.app" "$2"
+  cat > "$TMP/stubstate/templates/oclp/Library/Application Support/Dortania/OpenCore-Patcher.app/Contents/MacOS/OpenCore-Patcher" <<'EOF'
 #!/bin/bash
 echo "$0 $*" >> "$STUB_STATE/oclp-calls"
 case "$1" in
@@ -548,7 +590,7 @@ case "$1" in
 esac
 exit 0
 EOF
-  chmod +x "$TMP/external1TB/Library/Application Support/Dortania/OpenCore-Patcher.app/Contents/MacOS/OpenCore-Patcher"
+  chmod +x "$TMP/stubstate/templates/oclp/Library/Application Support/Dortania/OpenCore-Patcher.app/Contents/MacOS/OpenCore-Patcher"
   ln -sfn "$TMP/volumes" "$TMP/stubstate/volumes-link"
   printf '%s' "$TMP/volumes" > "$TMP/stubstate/volumes-path"
   mkdir -p "$TMP/volumes/MontereyInstaller" "$TMP/volumes/Install macOS Monterey"
@@ -953,7 +995,7 @@ setup_case; F_STATE=post1 fixture "$TMP/stubstate"; fixture_after post-inst; b_f
 OUT=$(run_phase Phase-B-Installer-Media.command "ARM
 MontereyInstaller
 "); RC=$?
-check "B armed carve+media full CLI route PASS" "$([ $RC = 0 ] && contains 'Gate config-semantics: PASS' && contains 'Gate EFI-install: PASS' && contains 'boot path System/Library/CoreServices/boot.efi' && contains 'Gate installer-carve: PASS' && contains 'Gate installer-media: PASS' && contains 'Phase B resolved' && grep -q -- '--build --model MacBookAir5,2 --disable_sip --disable_smb' "$TMP/stubstate/oclp-calls" && grep -q 'apfs resizeContainer disk2s7 80g JHFS+ MontereyInstaller 0' "$TMP/stubstate/resizecontainer-calls" && [ -f "$TMP/volumes/EFI/EFI/OC/config.plist" ] && [ -f "$TMP/external1TB/MontereyMigrationWork/MontereyMigration.app/Contents/Resources/Phase-E-RootPatch.command" ] && [ ! -f "$TMP/stubstate/addvolume-calls" ] && [ ! -f "$TMP/stubstate/erase-calls" ]; echo $?)"
+check "B armed carve+media full CLI route PASS" "$([ $RC = 0 ] && contains 'Gate config-semantics: PASS' && contains 'Gate EFI-install: PASS' && contains 'boot path System/Library/CoreServices/boot.efi' && contains 'Gate installer-carve: PASS' && contains 'Gate installer-media: PASS' && contains 'Phase B resolved' && contains 'Gate expanded-bundle: PASS' && contains 'Gate installer-app: PASS (destination' && contains 'Gate OCLP-app: PASS (destination' && contains 'Gate staged-placement: PASS' && grep -q -- '--build --model MacBookAir5,2 --disable_sip --disable_smb' "$TMP/stubstate/oclp-calls" && grep -q 'apfs resizeContainer disk2s7 80g JHFS+ MontereyInstaller 0' "$TMP/stubstate/resizecontainer-calls" && [ -f "$TMP/volumes/EFI/EFI/OC/config.plist" ] && [ -f "$TMP/external1TB/MontereyMigrationWork/MontereyMigration.app/Contents/Resources/Phase-E-RootPatch.command" ] && [ ! -f "$TMP/stubstate/addvolume-calls" ] && [ ! -f "$TMP/stubstate/erase-calls" ] && [ ! -f "$TMP/stubstate/installer-calls" ] && [ "$(grep -c -- '--expand-full' "$TMP/stubstate/pkgutil-expand-calls")" = 2 ] && [ -x "$TMP/external1TB/Applications/Install macOS Monterey.app/Contents/Resources/createinstallmedia" ] && [ -x "$TMP/external1TB/Library/Application Support/Dortania/OpenCore-Patcher.app/Contents/MacOS/OpenCore-Patcher" ] && [ ! -e "$TMP/external1TB/MontereyMigrationWork/.expand-InstallAssistant" ] && [ ! -e "$TMP/external1TB/MontereyMigrationWork/.expand-OpenCore-Patcher" ]; echo $?)"
 
 setup_case; F_STATE=post-inst fixture "$TMP/stubstate"; b_fixtures 17.7.61 2.5.1
 OUT=$(run_phase Phase-B-Installer-Media.command "ARM
@@ -981,13 +1023,13 @@ setup_case; F_STATE=post1 fixture "$TMP/stubstate"; b_fixtures 17.0.0 2.5.1
 OUT=$(run_phase Phase-B-Installer-Media.command "ARM
 MontereyInstaller
 "); RC=$?
-check "B wrong installer app version STOPs before media" "$([ $RC != 0 ] && contains 'unpinned installer' && [ ! -f "$TMP/stubstate/media-called" ] && [ ! -f "$TMP/stubstate/resizecontainer-calls" ]; echo $?)"
+check "B wrong installer app version STOPs before media" "$([ $RC != 0 ] && contains 'unpinned installer' && contains 'STOP before placement' && [ ! -e "$TMP/external1TB/Applications/Install macOS Monterey.app" ] && [ ! -f "$TMP/stubstate/media-called" ] && [ ! -f "$TMP/stubstate/resizecontainer-calls" ] && [ ! -f "$TMP/stubstate/installer-calls" ]; echo $?)"
 
 setup_case; F_STATE=post1 fixture "$TMP/stubstate"; b_fixtures 17.7.61 2.4.0
 OUT=$(run_phase Phase-B-Installer-Media.command "ARM
 MontereyInstaller
 "); RC=$?
-check "B wrong OCLP app version STOPs before media" "$([ $RC != 0 ] && contains 'unpinned OCLP app' && [ ! -f "$TMP/stubstate/media-called" ]; echo $?)"
+check "B wrong OCLP app version STOPs before media" "$([ $RC != 0 ] && contains 'unpinned OCLP app' && contains 'STOP before placement' && [ -e "$TMP/external1TB/Applications/Install macOS Monterey.app" ] && [ ! -e "$TMP/external1TB/Library/Application Support/Dortania/OpenCore-Patcher.app" ] && [ ! -f "$TMP/stubstate/media-called" ] && [ ! -f "$TMP/stubstate/installer-calls" ]; echo $?)"
 
 setup_case; F_STATE=post1 fixture "$TMP/stubstate"; b_fixtures 17.7.61 2.5.1
 OUT=$(run_phase Phase-B-Installer-Media.command "ARM
@@ -1015,12 +1057,96 @@ MontereyInstaller
 "); RC=$?
 check "B move-aside accumulation bound STOP" "$([ $RC != 0 ] && contains 'moved-aside previous payloads' && [ ! -f "$TMP/stubstate/media-called" ]; echo $?)"
 
+# ---------- Phase B script-free staging (0.2.7) ----------
+setup_case; F_STATE=post-inst fixture "$TMP/stubstate"; b_fixtures 17.7.61 2.5.1
+mkdir -p "$TMP/external1TB/Applications/Install macOS Monterey.app/Contents" \
+  "$TMP/external1TB/Library/Application Support/Dortania/OpenCore-Patcher.app/Contents"
+write_plist "$TMP/external1TB/Applications/Install macOS Monterey.app" 17.0.0
+write_plist "$TMP/external1TB/Library/Application Support/Dortania/OpenCore-Patcher.app" 2.4.0
+echo prior-installer > "$TMP/external1TB/Applications/Install macOS Monterey.app/Contents/prior-marker"
+echo prior-oclp > "$TMP/external1TB/Library/Application Support/Dortania/OpenCore-Patcher.app/Contents/prior-marker"
+OUT=$(run_phase Phase-B-Installer-Media.command "ARM
+MontereyInstaller
+"); RC=$?
+check "B pre-existing apps moved aside dated, never merged/deleted" "$([ $RC = 0 ] && contains 'moving it aside to' && contains 'prior app retained at' && contains 'Phase B resolved' && ls "$TMP/external1TB/Applications/"Install\ macOS\ Monterey.app.previous-*/Contents/prior-marker >/dev/null 2>&1 && ls "$TMP/external1TB/Library/Application Support/Dortania/"OpenCore-Patcher.app.previous-*/Contents/prior-marker >/dev/null 2>&1 && grep -q '<string>17.7.61</string>' "$TMP/external1TB/Applications/Install macOS Monterey.app/Contents/Info.plist" && grep -q '<string>2.5.1</string>' "$TMP/external1TB/Library/Application Support/Dortania/OpenCore-Patcher.app/Contents/Info.plist" && [ ! -e "$TMP/external1TB/Applications/Install macOS Monterey.app/Contents/prior-marker" ] && [ ! -f "$TMP/stubstate/installer-calls" ]; echo $?)"
+
+setup_case; F_STATE=post1 fixture "$TMP/stubstate"; b_fixtures 17.7.61 2.5.1; STUB_EXPAND_DEFECT=dup
+mkdir -p "$TMP/external1TB/Applications/Install macOS Monterey.app/Contents"
+write_plist "$TMP/external1TB/Applications/Install macOS Monterey.app" 17.0.0
+echo prior-installer > "$TMP/external1TB/Applications/Install macOS Monterey.app/Contents/prior-marker"
+OUT=$(run_phase Phase-B-Installer-Media.command "ARM
+MontereyInstaller
+"); RC=$?
+check "B duplicate installer bundle in payload STOPs, prior app intact" "$([ $RC != 0 ] && contains 'holds 2 folders named' && contains 'expected exactly 1' && [ -f "$TMP/external1TB/Applications/Install macOS Monterey.app/Contents/prior-marker" ] && ! ls "$TMP/external1TB/Applications/"Install\ macOS\ Monterey.app.previous-* >/dev/null 2>&1 && [ ! -f "$TMP/stubstate/media-called" ] && [ ! -f "$TMP/stubstate/resizecontainer-calls" ]; echo $?)"
+
+setup_case; F_STATE=post1 fixture "$TMP/stubstate"; b_fixtures 17.7.61 2.5.1; STUB_EXPAND_DEFECT=missing
+OUT=$(run_phase Phase-B-Installer-Media.command "ARM
+MontereyInstaller
+"); RC=$?
+check "B missing installer bundle in payload STOPs" "$([ $RC != 0 ] && contains 'holds 0 folders named' && [ ! -e "$TMP/external1TB/Applications/Install macOS Monterey.app" ] && [ ! -f "$TMP/stubstate/media-called" ]; echo $?)"
+
+setup_case; F_STATE=post1 fixture "$TMP/stubstate"; b_fixtures 17.7.61 2.5.1; STUB_EXPAND_DEFECT=no-cim
+OUT=$(run_phase Phase-B-Installer-Media.command "ARM
+MontereyInstaller
+"); RC=$?
+check "B missing createinstallmedia STOPs before placement" "$([ $RC != 0 ] && contains 'createinstallmedia is missing' && contains 'STOP before placement' && [ ! -e "$TMP/external1TB/Applications/Install macOS Monterey.app" ] && [ ! -f "$TMP/stubstate/media-called" ]; echo $?)"
+
+setup_case; F_STATE=post1 fixture "$TMP/stubstate"; b_fixtures 17.7.61 2.5.1; STUB_EXPAND_DEFECT=no-shared
+OUT=$(run_phase Phase-B-Installer-Media.command "ARM
+MontereyInstaller
+"); RC=$?
+check "B missing SharedSupport.dmg STOPs before placement" "$([ $RC != 0 ] && contains 'SharedSupport.dmg is missing' && contains 'STOP before placement' && [ ! -e "$TMP/external1TB/Applications/Install macOS Monterey.app" ] && [ ! -f "$TMP/stubstate/media-called" ]; echo $?)"
+
+setup_case; F_STATE=post1 fixture "$TMP/stubstate"; b_fixtures 17.7.61 2.5.1; STUB_SHARED_BYTES=1000000000
+OUT=$(run_phase Phase-B-Installer-Media.command "ARM
+MontereyInstaller
+"); RC=$?
+check "B undersized SharedSupport.dmg STOPs with numbers" "$([ $RC != 0 ] && contains 'SharedSupport.dmg (installer app staged) is 1000000000 bytes, below the 8000000000-byte floor' && [ ! -e "$TMP/external1TB/Applications/Install macOS Monterey.app" ] && [ ! -f "$TMP/stubstate/media-called" ]; echo $?)"
+
+setup_case; F_STATE=post1 fixture "$TMP/stubstate"; b_fixtures 17.7.61 2.5.1; STUB_EXPAND_DEFECT=dup-oclp
+OUT=$(run_phase Phase-B-Installer-Media.command "ARM
+MontereyInstaller
+"); RC=$?
+check "B duplicate OCLP bundle in payload STOPs before media" "$([ $RC != 0 ] && contains 'holds 2 folders named' && [ ! -e "$TMP/external1TB/Library/Application Support/Dortania/OpenCore-Patcher.app" ] && [ ! -f "$TMP/stubstate/media-called" ]; echo $?)"
+
+setup_case; F_STATE=post1 fixture "$TMP/stubstate"; b_fixtures 17.7.61 2.5.1; STUB_EXPAND_DEFECT=expand-fail
+mkdir -p "$TMP/external1TB/Applications/Install macOS Monterey.app/Contents"
+echo prior-installer > "$TMP/external1TB/Applications/Install macOS Monterey.app/Contents/prior-marker"
+OUT=$(run_phase Phase-B-Installer-Media.command "ARM
+MontereyInstaller
+"); RC=$?
+check "B expansion failure STOPs, prior app intact, no media" "$([ $RC != 0 ] && contains 'package expansion failed' && [ -f "$TMP/external1TB/Applications/Install macOS Monterey.app/Contents/prior-marker" ] && [ ! -f "$TMP/stubstate/media-called" ] && [ ! -f "$TMP/stubstate/resizecontainer-calls" ]; echo $?)"
+
+setup_case; F_STATE=post1 fixture "$TMP/stubstate"; b_fixtures 17.7.61 2.5.1; STUB_CODESIGN=bad
+OUT=$(run_phase Phase-B-Installer-Media.command "ARM
+MontereyInstaller
+"); RC=$?
+check "B codesign rejection STOPs before placement" "$([ $RC != 0 ] && contains 'codesign verification against the Apple anchor FAILED' && contains 'STOP before placement' && [ ! -e "$TMP/external1TB/Applications/Install macOS Monterey.app" ] && [ ! -f "$TMP/stubstate/media-called" ]; echo $?)"
+
+setup_case; F_STATE=post-inst fixture "$TMP/stubstate"; b_fixtures 17.7.61 2.5.1
+mkdir -p "$TMP/external1TB/MontereyMigrationWork/.expand-InstallAssistant/leftover"
+echo leftover > "$TMP/external1TB/MontereyMigrationWork/.expand-InstallAssistant/leftover/junk"
+OUT=$(run_phase Phase-B-Installer-Media.command "ARM
+MontereyInstaller
+"); RC=$?
+check "B leftover expansion folder removed/recreated, PASS" "$([ $RC = 0 ] && contains 'reclaimable from prior expansion folders' && contains 'Phase B resolved' && [ ! -e "$TMP/external1TB/MontereyMigrationWork/.expand-InstallAssistant" ]; echo $?)"
+
+setup_case; F_STATE=post1 fixture "$TMP/stubstate"
+mkdir -p "$TMP/external1TB/MontereyMigrationWork"
+cp -R "$BASE/monterey-migration/MontereyMigration.app" "$TMP/external1TB/MontereyMigrationWork/MontereyMigration.app"
+sed -i.bak 's/0\.2\.7/0.2.6/g' "$TMP/external1TB/MontereyMigrationWork/MontereyMigration.app/Contents/Info.plist"
+rm -f "$TMP/external1TB/MontereyMigrationWork/MontereyMigration.app/Contents/Info.plist.bak"
+OUT=$(run_phase Phase-A-Fetch-Verify.command "no
+"); RC=$?
+check "A prior-version staged MontereyMigration.app does not strand upgrade" "$([ $RC = 0 ] && contains 'Gate staging-space: PASS'; echo $?)"
+
+
 # ---------- Phase E ----------
 e_fixtures() {
   mkdir -p "$TMP/external1TB/MontereyMigrationWork" "$TMP/sysapp/OpenCore-Patcher.app/Contents/MacOS"
   sparse "$TMP/external1TB/MontereyMigrationWork/OpenCore-Patcher.pkg" 738123145
   write_plist "$TMP/sysapp/OpenCore-Patcher.app" 2.5.1
-  cp "$TMP/external1TB/Library/Application Support/Dortania/OpenCore-Patcher.app/Contents/MacOS/OpenCore-Patcher" \
+  cp "$TMP/stubstate/templates/oclp/Library/Application Support/Dortania/OpenCore-Patcher.app/Contents/MacOS/OpenCore-Patcher" \
      "$TMP/sysapp/OpenCore-Patcher.app/Contents/MacOS/OpenCore-Patcher" 2>/dev/null || {
     printf '#!/bin/bash\necho "$*" >> "$STUB_STATE/oclp-calls"\necho patched\n' > "$TMP/sysapp/OpenCore-Patcher.app/Contents/MacOS/OpenCore-Patcher"
     chmod +x "$TMP/sysapp/OpenCore-Patcher.app/Contents/MacOS/OpenCore-Patcher"; }
@@ -1140,11 +1266,17 @@ check "phase B build passes both disable flags" "$([ "$OUT" -ge 2 ]; echo $?)"
 OUT=$(grep -rn -i 'right-click' "$BASE/monterey-migration" || true)
 check "no right-click GUI step in shipped tree" "$([ -z "$OUT" ]; echo $?)"
 
-OUT=$(grep -rn -i 'usb' "$BASE/monterey-migration" --exclude=MontereyMigration || true)
-check "no removable-device requirement in shipped tree (0.2.6)" "$([ -z "$OUT" ]; echo $?)"
+OUT=$(grep -rn 'installer -target' "$RES/Phase-B-Installer-Media.command" "$RES/lib/common.sh" "$RES/lib/space.sh" || true)
+check "no package-script staging in phase B code (0.2.7)" "$([ -z "$OUT" ]; echo $?)"
 
-if [ -f "$BASE/MontereyMigration-0.2.6.zip" ]; then
-  OUT=$(python3 - "$BASE/MontereyMigration-0.2.6.zip" <<'PYEOF'
+OUT=$(grep -rn 'pkgutil --expand-full' "$RES/lib/common.sh" | wc -l)
+check "script-free expand-full staging present in code (0.2.7)" "$([ "$OUT" -ge 1 ]; echo $?)"
+
+OUT=$(grep -rn -i 'usb' "$BASE/monterey-migration" --exclude=MontereyMigration || true)
+check "no removable-device requirement in shipped tree (0.2.7)" "$([ -z "$OUT" ]; echo $?)"
+
+if [ -f "$BASE/MontereyMigration-0.2.7.zip" ]; then
+  OUT=$(python3 - "$BASE/MontereyMigration-0.2.7.zip" <<'PYEOF'
 import sys, zipfile
 names = zipfile.ZipFile(sys.argv[1]).namelist()
 need = ["Phase-S-Space.command","Phase-A-Fetch-Verify.command","Phase-B-Installer-Media.command",
@@ -1182,10 +1314,10 @@ echo owner > "$TMP/external1TB/MontereyMigrationWork/owner.txt"
 OUT=$(run_phase Phase-A-Fetch-Verify.command ""); RC=$?
 check "content-invalid cand1 falls back to Academy route" "$([ $RC = 0 ] && contains 'AcademyCatalinaUpgrade/MontereyMigrationWork'; echo $?)"
 
-# ---------- Identity + mapping (0.2.6, AGENTS.md identity gate) ----------
+# ---------- Identity + mapping (0.2.7, AGENTS.md identity gate) ----------
 # Assertions run against the assembled zip bytes, not the source tree.
-if [ -f "$BASE/MontereyMigration-0.2.6.zip" ]; then
-  OUT=$(python3 - "$BASE/MontereyMigration-0.2.6.zip" <<'PYEOF'
+if [ -f "$BASE/MontereyMigration-0.2.7.zip" ]; then
+  OUT=$(python3 - "$BASE/MontereyMigration-0.2.7.zip" <<'PYEOF'
 import plistlib, struct, sys, zipfile
 z = zipfile.ZipFile(sys.argv[1])
 names = z.namelist()
@@ -1195,17 +1327,17 @@ def ok(label, cond):
 roots = sorted({n.split("/")[0] for n in names})
 ok("single bundle root MontereyMigration.app", roots == ["MontereyMigration.app"])
 pl = plistlib.loads(z.read("MontereyMigration.app/Contents/Info.plist"))
-ok("CFBundleVersion 0.2.6", pl.get("CFBundleVersion") == "0.2.6")
-ok("CFBundleShortVersionString 0.2.6", pl.get("CFBundleShortVersionString") == "0.2.6")
-ok("both version strings equal catalogue 0.2.6",
-   pl.get("CFBundleVersion") == pl.get("CFBundleShortVersionString") == "0.2.6")
+ok("CFBundleVersion 0.2.7", pl.get("CFBundleVersion") == "0.2.7")
+ok("CFBundleShortVersionString 0.2.7", pl.get("CFBundleShortVersionString") == "0.2.7")
+ok("both version strings equal catalogue 0.2.7",
+   pl.get("CFBundleVersion") == pl.get("CFBundleShortVersionString") == "0.2.7")
 ok("Name=Display=macOS Monterey Migration",
    pl.get("CFBundleName") == pl.get("CFBundleDisplayName") == "macOS Monterey Migration")
 ok("bundleId mapping", pl.get("CFBundleIdentifier") ==
    "com.detroitautomationacademy.monterey-migration")
 ok("executable name mapping", pl.get("CFBundleExecutable") == "MontereyMigration")
-ok("GetInfo product identity 0.2.6",
-   "macOS Monterey Migration 0.2.6" in pl.get("CFBundleGetInfoString", ""))
+ok("GetInfo product identity 0.2.7",
+   "macOS Monterey Migration 0.2.7" in pl.get("CFBundleGetInfoString", ""))
 ok("floor 10.15.0", pl.get("LSMinimumSystemVersion") == "10.15.0")
 ok("no runtime version in identity keys",
    not any("17.0" in str(v) or "Terminal" in str(v) or "bash" in str(v)
@@ -1235,28 +1367,35 @@ ok("launcher opens Terminal with menu command",
    b"/usr/bin/open" in exe and b"Terminal" in exe
    and b"/Contents/Resources/MontereyMigration.command" in exe)
 ok("launcher carries no bash identity", b"/bin/bash" not in exe and b"#!/bin" not in exe)
-ok("launcher version ident 0.2.6", b"MontereyMigration 0.2.6" in exe)
+ok("launcher version ident 0.2.7", b"MontereyMigration 0.2.7" in exe)
 mode = info[exe_name].external_attr >> 16
 ok("launcher exec bits in zip", mode & 0o111 == 0o111)
 menu = z.read("MontereyMigration.app/Contents/Resources/MontereyMigration.command").decode()
-ok("menu banner 0.2.6", "MontereyMigration 0.2.6" in menu)
+ok("menu banner 0.2.7", "MontereyMigration 0.2.7" in menu)
 common = z.read("MontereyMigration.app/Contents/Resources/lib/common.sh").decode()
-ok("MM_VERSION 0.2.6 in artifact", 'MM_VERSION="0.2.6"' in common)
+ok("MM_VERSION 0.2.7 in artifact", 'MM_VERSION="0.2.7"' in common)
 readme = z.read("MontereyMigration.app/Contents/Resources/README.md").decode()
-ok("README 0.2.6 in artifact", "(0.2.6, testing)" in readme)
+ok("README 0.2.7 in artifact", "(0.2.7, testing)" in readme)
 ok("dest mapping /Applications/MontereyMigration.app",
    roots == ["MontereyMigration.app"])
 cmd_modes = [info[n].external_attr >> 16 for n in names if n.endswith(".command")]
-ok("zip .command modes exactly 0100755 (0.2.6 exec-bit gate)",
+ok("zip .command modes exactly 0100755 (0.2.7 exec-bit gate)",
    len(cmd_modes) == 6 and all(m == 0o100755 for m in cmd_modes))
-ok("launcher restores script exec bits (0.2.6 mechanism)",
+ok("launcher restores script exec bits (0.2.7 mechanism)",
    b"/Phase-B-Installer-Media.command" in exe and b"/lib/space.sh" in exe
    and b"/MontereyMigration.command" in exe)
+phase_b = z.read("MontereyMigration.app/Contents/Resources/Phase-B-Installer-Media.command").decode()
+space = z.read("MontereyMigration.app/Contents/Resources/lib/space.sh").decode()
+ok("script-free expand-full staging in artifact (0.2.7 mechanism)",
+   "pkgutil --expand-full" in common and "mm_stage_app_from_pkg" in phase_b)
+ok("no package-script staging target in phase B artifact",
+   "installer -target" not in phase_b and "installer -target" not in common
+   and "installer -target" not in space)
 PYEOF
 )
   echo "$OUT"
   check "identity+mapping assertions on assembled bytes" \
-    "$([ "$(printf '%s' "$OUT" | grep -c '^BAD')" = 0 ] && [ "$(printf '%s' "$OUT" | grep -c '^OK')" = 25 ]; echo $?)"
+    "$([ "$(printf '%s' "$OUT" | grep -c '^BAD')" = 0 ] && [ "$(printf '%s' "$OUT" | grep -c '^OK')" = 27 ]; echo $?)"
 else
   echo "SKIP: identity assertions, zip not built yet"
 fi

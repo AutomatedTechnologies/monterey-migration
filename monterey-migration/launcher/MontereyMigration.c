@@ -22,7 +22,7 @@ void exit(int status);
 int _NSGetExecutablePath(char *buf, unsigned int *bufsize);
 
 static const char ident[] __attribute__((used)) =
-    "MontereyMigration 0.2.6 -- macOS Monterey Migration, "
+    "MontereyMigration 0.2.7 -- macOS Monterey Migration, "
     "Detroit Automation Academy";
 
 static unsigned long slen(const char *s) {

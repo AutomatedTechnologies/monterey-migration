@@ -1,4 +1,4 @@
-# space.sh — 0.2.6 rig-layout inventory, space gate, staging plan.
+# space.sh — 0.2.7 rig-layout inventory, space gate, staging plan.
 # Sourced by lib/common.sh. Bash 3.2 / BSD clean.
 #
 # Rig reality (inventory read back 2026-12-20 02:04 EST; 0.2.0
@@ -82,8 +82,11 @@
 #
 # Staging: phases A and B run only after Monterey is provisioned,
 # and stage downloads and both apps on external1TB (work dir
-# MontereyMigrationWork, apps under its Applications folder,
-# installer -target the external1TB mount), never on the internal
+# MontereyMigrationWork; phase B expands both pinned package
+# payloads script-free with pkgutil --expand-full inside the work
+# dir and places the verified apps under the external1TB
+# Applications and Library folders — 0.2.7, after the 0.2.6
+# package-script staging failure on the rig), never on the internal
 # Catalina container with its about 12.7 GB free and never on the
 # Monterey volume, which phase C requires empty or near-empty.
 # The staging budget gate runs in the dry run before ARM.
@@ -1046,6 +1049,13 @@ mm_work_dir_content_check() { # $1 = dir to check
 '
         done
         IFS=$_oldifs ;;
+      .expand-InstallAssistant|.expand-OpenCore-Patcher)
+        # Script-free package expansion folders (0.2.7). Phase B
+        # removes and recreates each before expanding; a leftover
+        # from a stopped run is package staging, never owner data
+        # this package writes around. Contents are not inspected:
+        # removal is by exact path with symlink refusal.
+        [ -d "$_entry" ] || { CONTENT_ERROR="Staging expansion entry '$_name' in $_wd is not a folder."; return 1; } ;;
       MontereyMigration.app)
         _app_ok=1
         for _rel in Contents Contents/Resources Contents/Resources/lib \
@@ -1061,7 +1071,14 @@ mm_work_dir_content_check() { # $1 = dir to check
         done
         [ "$_app_ok" = 1 ] || { CONTENT_ERROR="Staging work dir contains a MontereyMigration.app whose scripts are missing or symlinked; it is not this package's staged copy. Refusing to replace it; move it aside or stop."; return 1; }
         _app_ver=$(app_short_version "$_entry" 2>/dev/null)
-        [ "$_app_ver" = "$MM_VERSION" ] || { CONTENT_ERROR="Staged MontereyMigration.app version is '${_app_ver:-unreadable}', not $MM_VERSION; it is not this package's staged copy. Refusing to replace it; move it aside or stop."; return 1; } ;;
+        # A staged copy from an earlier 0.2.x release is this
+        # package's own copy and phase B replaces it; refusing it
+        # would strand every upgrade re-run. Anything outside the
+        # 0.2.x lineage is not this package's staged copy.
+        case "$_app_ver" in
+          "$MM_VERSION"|0.2.[0-9]|0.2.[0-9][0-9]) : ;;
+          *) CONTENT_ERROR="Staged MontereyMigration.app version is '${_app_ver:-unreadable}', not $MM_VERSION or an earlier 0.2.x release; it is not this package's staged copy. Refusing to replace it; move it aside or stop."; return 1 ;;
+        esac ;;
       *) CONTENT_ERROR="Staging work dir $_wd already contains '$_name', which is not a MontereyMigration artifact. Refusing to write into a folder that may hold owner data; move it aside or stop."; return 1 ;;
     esac
     IFS='
@@ -1077,17 +1094,18 @@ mm_work_dir_content_gate() {
 
 # Staged-app targets: installer app under Applications, OCLP
 # real app under Library/Application Support/Dortania (the
-# Applications entry is an alias the pkg creates; this package
+# Applications entry is an alias the pkg postinstall would
+# create; script-free staging creates no alias and this package
 # never uses or gates on the alias path). No component of
 # either target may be a symlink. Checked in the dry plan and
-# rechecked at write time before sudo installer runs.
+# rechecked at write time before expansion and placement.
 mm_recheck_staging_targets() {
   for _t in "$EXTERNAL_MOUNT" "$EXTERNAL_MOUNT/Applications" "$INSTALLER_APP" \
             "$EXTERNAL_MOUNT/Library" "$EXTERNAL_MOUNT/Library/Application Support" \
             "$EXTERNAL_MOUNT/Library/Application Support/Dortania" "$OCLP_APP" \
             "$EXTERNAL_MOUNT/Library/PrivilegedHelperTools"; do
     if [ -L "$_t" ]; then
-      mm_fail "Staged-app target component $_t is a symlink. Refusing sudo installer writes through a redirect. Nothing was changed."
+      mm_fail "Staged-app target component $_t is a symlink. Refusing staged-app writes through a redirect. Nothing was changed."
     fi
   done
 }
@@ -1097,19 +1115,20 @@ mm_staging_plan() {
   STAGING_MOUNT="$EXTERNAL_MOUNT"
   INSTALLER_APP="$EXTERNAL_MOUNT/Applications/Install macOS Monterey.app"
   OCLP_APP="$EXTERNAL_MOUNT/Library/Application Support/Dortania/OpenCore-Patcher.app"
-  INSTALL_TARGET="$EXTERNAL_MOUNT"
   STAGING_FREE_BYTES="$EXT_FREE_BYTES"
   [ ! -L "$EXTERNAL_MOUNT" ] || mm_fail "Staging mount $EXTERNAL_MOUNT is a symlink. Refusing to stage through a redirect. Nothing was changed."
   [ -d "$EXTERNAL_MOUNT" ] || mm_fail "Staging volume $EXTERNAL_VOLUME_NAME is not mounted at $EXTERNAL_MOUNT. Downloads and both staged apps go there, never on the internal Catalina container. Nothing was changed."
   mm_resolve_work_dir || mm_fail "${RESOLVE_ERROR:+$RESOLVE_ERROR }No writable staging work-dir route on $EXTERNAL_MOUNT: the volume root is not user-writable, no writable Academy folder exists, and the current account is not an admin for the sudo-create route. Downloads cannot be staged; refusing in the dry run, before ARM. Nothing was changed."
   mm_work_route_line
   # Sudo write targets in this phase, gated in the dry run:
-  # phase B installs both apps with sudo installer, copies
-  # OpenCore to the EFI partition with sudo, and carves/erases
-  # the installer partition; phase A needs sudo only on the
-  # sudo-create route.
+  # phase B expands both pinned packages script-free as the
+  # current user (no admin password for expansion), may need
+  # sudo to place the verified apps when destination folders
+  # are not user-writable, copies OpenCore to the EFI partition
+  # with sudo, and carves/erases the installer partition;
+  # phase A needs sudo only on the sudo-create route.
   if [ "$1" = "B" ]; then
-    mm_gate_admin "installing the staged apps, the EFI copy, and installer-media creation"
+    mm_gate_admin "placing the staged apps if destination folders are not user-writable, the EFI copy, and installer-media creation"
   elif [ "$WORK_ROUTE" = "sudo-create" ]; then
     mm_gate_admin "creating the package staging folder"
   fi
@@ -1132,9 +1151,24 @@ mm_staging_plan() {
     STAGING_REQUIRED_BYTES=$(( STAGING_REQUIRED_BYTES + STAGING_MISSING_DOWNLOAD_BYTES ))
   fi
   echo "Staging plan: work dir $WORK_DIR"
-  echo "Staging plan: installer app $INSTALLER_APP (installer -target $INSTALL_TARGET)"
-  echo "Staging plan: OpenCore-Patcher.app $OCLP_APP (installer -target $INSTALL_TARGET)"
-  echo "Staging budget: downloads still missing $STAGING_MISSING_DOWNLOAD_BYTES bytes + installer app $STAGE_INSTALLER_APP_BYTES bytes + OpenCore-Patcher.app $STAGE_OCLP_APP_BYTES bytes + margin $STAGE_MARGIN_BYTES bytes = $STAGING_REQUIRED_BYTES bytes required on $STAGING_ROUTE; free there is $STAGING_FREE_BYTES bytes ($(mm_gb_of "$STAGING_FREE_BYTES") GB)."
-  [ "$STAGING_FREE_BYTES" -ge "$STAGING_REQUIRED_BYTES" ] || mm_fail "Staging space insufficient on $STAGING_ROUTE ($STAGING_MOUNT): $STAGING_FREE_BYTES bytes free, $STAGING_REQUIRED_BYTES bytes required (downloads still missing $STAGING_MISSING_DOWNLOAD_BYTES + installer app $STAGE_INSTALLER_APP_BYTES + OpenCore-Patcher.app $STAGE_OCLP_APP_BYTES + margin $STAGE_MARGIN_BYTES). Refusing to start staging writes a volume cannot hold; staging never falls back to the internal Catalina container or the Monterey volume. Free space on external1TB or stop; this package never deletes user data to make room. Nothing was changed."
-  echo "Gate staging-space: PASS ($STAGING_FREE_BYTES bytes free on $STAGING_ROUTE, $STAGING_REQUIRED_BYTES bytes required)"
+  echo "Staging plan: installer app $INSTALLER_APP (script-free pkgutil --expand-full of the pinned InstallAssistant.pkg inside $WORK_DIR, verified in staging, then placed; package scripts never run)"
+  echo "Staging plan: OpenCore-Patcher.app $OCLP_APP (script-free pkgutil --expand-full of the pinned OpenCore-Patcher.pkg inside $WORK_DIR, verified in staging, then placed; package scripts never run)"
+  # Phase B removes and recreates its expansion folders before
+  # expanding, so a leftover expansion folder from a stopped run
+  # is reclaimable staging space, credited here with its measured
+  # size. Phase A does not remove them and gets no credit.
+  STAGING_EXPAND_CREDIT_BYTES=0
+  if [ "$1" = "B" ]; then
+    for _xd in "$WORK_DIR/.expand-InstallAssistant" "$WORK_DIR/.expand-OpenCore-Patcher"; do
+      if [ -d "$_xd" ] && [ ! -L "$_xd" ]; then
+        _xkb=$(du -sk "$_xd" 2>/dev/null | awk '{print $1}')
+        case "$_xkb" in ''|*[!0-9]*) _xkb=0 ;; esac
+        STAGING_EXPAND_CREDIT_BYTES=$(( STAGING_EXPAND_CREDIT_BYTES + _xkb * 1024 ))
+      fi
+    done
+  fi
+  STAGING_EFFECTIVE_FREE_BYTES=$(( STAGING_FREE_BYTES + STAGING_EXPAND_CREDIT_BYTES ))
+  echo "Staging budget: downloads still missing $STAGING_MISSING_DOWNLOAD_BYTES bytes + installer app $STAGE_INSTALLER_APP_BYTES bytes + OpenCore-Patcher.app $STAGE_OCLP_APP_BYTES bytes + margin $STAGE_MARGIN_BYTES bytes = $STAGING_REQUIRED_BYTES bytes required on $STAGING_ROUTE; free there is $STAGING_FREE_BYTES bytes ($(mm_gb_of "$STAGING_FREE_BYTES") GB), plus $STAGING_EXPAND_CREDIT_BYTES bytes reclaimable from prior expansion folders phase B removes and recreates, effective $STAGING_EFFECTIVE_FREE_BYTES bytes."
+  [ "$STAGING_EFFECTIVE_FREE_BYTES" -ge "$STAGING_REQUIRED_BYTES" ] || mm_fail "Staging space insufficient on $STAGING_ROUTE ($STAGING_MOUNT): $STAGING_FREE_BYTES bytes free plus $STAGING_EXPAND_CREDIT_BYTES reclaimable expansion bytes = $STAGING_EFFECTIVE_FREE_BYTES effective, $STAGING_REQUIRED_BYTES bytes required (downloads still missing $STAGING_MISSING_DOWNLOAD_BYTES + installer app $STAGE_INSTALLER_APP_BYTES + OpenCore-Patcher.app $STAGE_OCLP_APP_BYTES + margin $STAGE_MARGIN_BYTES). Refusing to start staging writes a volume cannot hold; staging never falls back to the internal Catalina container or the Monterey volume. Free space on external1TB or stop; this package never deletes user data to make room. Nothing was changed."
+  echo "Gate staging-space: PASS ($STAGING_EFFECTIVE_FREE_BYTES effective bytes free on $STAGING_ROUTE including $STAGING_EXPAND_CREDIT_BYTES reclaimable expansion bytes, $STAGING_REQUIRED_BYTES bytes required)"
 }

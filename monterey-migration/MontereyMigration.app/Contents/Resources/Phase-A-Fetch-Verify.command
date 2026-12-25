@@ -49,6 +49,6 @@ mm_verify_oclp_signature "$OCLP_PKG"
 fetch_pinned "$INSTALLER_URL" "$INSTALLER_PKG" "$INSTALLER_SIZE" 1 "$INSTALLER_SHA1" "InstallAssistant.pkg"
 mm_verify_installer_signature "$INSTALLER_PKG"
 
-mm_state "PHASE_A_VERIFIED oclp=$OCLP_PKG installer=$INSTALLER_PKG boot_container=$BOOT_CONTAINER target_container=$TARGET_CONTAINER space_route=$SPACE_ROUTE staging_route=$STAGING_ROUTE work_dir=\"$WORK_DIR\" installer_app=\"$INSTALLER_APP\" oclp_app=\"$OCLP_APP\" install_target=\"$INSTALL_TARGET\" boot_whole=$BOOT_WHOLE external_whole=$EXT_WHOLE"
+mm_state "PHASE_A_VERIFIED oclp=$OCLP_PKG installer=$INSTALLER_PKG boot_container=$BOOT_CONTAINER target_container=$TARGET_CONTAINER space_route=$SPACE_ROUTE staging_route=$STAGING_ROUTE work_dir=\"$WORK_DIR\" installer_app=\"$INSTALLER_APP\" oclp_app=\"$OCLP_APP\" boot_whole=$BOOT_WHOLE external_whole=$EXT_WHOLE"
 echo "Phase A resolved: both artifacts fetched and verified."
 echo "Next: Phase-B-Installer-Media.command (dry run first). Phase C is your hands; read PHASE-C.md before phase B arms anything."

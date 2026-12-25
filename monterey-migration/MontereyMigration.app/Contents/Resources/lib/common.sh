@@ -1,4 +1,4 @@
-# common.sh — shared gates for MontereyMigration phases S/A/B/E/D (0.2.6).
+# common.sh — shared gates for MontereyMigration phases S/A/B/E/D (0.2.7).
 # Bash 3.2 compatible (stock macOS). Sourced, never executed directly.
 # Test hooks (off-machine gate tests only): MONTEREY_TEST_MODEL,
 # MONTEREY_TEST_OS_VERSION, MONTEREY_TEST_OS_BUILD,
@@ -20,7 +20,8 @@
 # cannot trigger them on the rig, and the marker must never be
 # created there (see README). No removable-media device is an
 # input to any phase: installer media is a partition on the
-# external 1 TB disk already in play (phase B, 0.2.6).
+# external 1 TB disk already in play (phase B, 0.2.6 media
+# partition; 0.2.7 script-free package staging).
 # Space-phase layout inventory and
 # the staging plan live in lib/space.sh (diskutil seam). Pins below
 # have NO override: a mismatch is a STOP, never a search for
@@ -43,7 +44,7 @@ if [ "$MM_TEST_MODE" != 1 ]; then
     MONTEREY_TEST_UNREADABLE
 fi
 
-MM_VERSION="0.2.6"
+MM_VERSION="0.2.7"
 EXPECTED_MODEL="MacBookAir5,2"
 TARGET_OS="12.7.6"
 TARGET_BUILD="21H1320"
@@ -456,6 +457,246 @@ mm_verify_installer_signature() { # $1 pkg path
   printf '%s\n' "$_sig"
   printf '%s' "$_sig" | grep -qi "Apple" || mm_fail "InstallAssistant.pkg signature output names no Apple signer. STOP — refusing to use it."
   echo "Gate installer-signature: PASS (Apple signer present)"
+}
+
+
+# --- Script-free package staging (0.2.7 remedy) ---
+# Rig evidence 2026-12-25: phase B 0.2.6 gates passed, then
+# installing the pinned InstallAssistant.pkg onto the external
+# HFS+ staging volume with the package installer failed running
+# the package scripts ("An error occurred while running scripts
+# from the package InstallAssistant.pkg"). No volume or media
+# change was made. Staging both pinned packages through their
+# install scripts onto a non-boot volume was the design defect.
+# Phase B now expands each pinned package payload with
+# pkgutil --expand-full into a staging folder inside the work
+# dir on external1TB. Expansion runs no package scripts and
+# needs no admin password. The app bundle is located in the
+# expanded payload by exact bundle name (exactly one match or
+# STOP), verified in staging, and only then placed at its
+# destination: a pre-existing destination app is moved aside to
+# a dated .previous- name (never merged, never deleted), the
+# staged app is renamed into place (ditto only if rename cannot
+# cross filesystems), and destination identity is verified
+# again. Any failure STOPs with the prior app restored or left
+# intact, before any EFI, carve, or media change. Placement may
+# prompt for the admin password when the destination folder on
+# external1TB is not user-writable; expansion never does.
+# codesign/spctl decision: codesign verification is fatal on
+# any failure for both apps. spctl --assess --type execute is
+# fatal on explicit rejection and non-fatal only when the spctl
+# tool itself is absent.
+SHAREDSUPPORT_MIN_BYTES=8000000000
+
+mm_app_total_bytes() { # $1 app; prints allocated bytes (du) or nothing
+  _kb=$(du -sk "$1" 2>/dev/null | awk '{print $1}')
+  case "$_kb" in ''|*[!0-9]*) return 1 ;; esac
+  echo $(( _kb * 1024 ))
+}
+
+mm_spctl_execute_gate() { # $1 app, $2 label; 0 pass, 1 reject (MM_VERIFY_ERROR set)
+  if ! command -v spctl >/dev/null 2>&1; then
+    echo "Gate spctl-execute: SKIP ($2; spctl tool absent on this system, codesign gate already applied)"
+    return 0
+  fi
+  _sp=$(spctl --assess --type execute -v "$1" 2>&1)
+  if [ $? -ne 0 ] || ! printf '%s' "$_sp" | grep -q "accepted"; then
+    MM_VERIFY_ERROR="$2 spctl --assess --type execute rejected $1. Output: $_sp"
+    return 1
+  fi
+  echo "Gate spctl-execute: PASS ($2 accepted: $_sp)"
+  return 0
+}
+
+# Verify the Monterey installer app bundle at $1 ($2 = staged or
+# destination). Returns 1 with MM_VERIFY_ERROR on any defect;
+# the caller decides STOP wording and restore. Identity: exact
+# bundle name, CFBundleShortVersionString exactly
+# $INSTALLER_APP_VERSION (Apple versions the installer app in
+# the 17.x series; 17.7.61 is the app for Monterey $TARGET_OS
+# build $TARGET_BUILD; an exact $TARGET_OS string is also
+# accepted, as before), createinstallmedia present and
+# executable, Contents/SharedSupport/SharedSupport.dmg present
+# at or above $SHAREDSUPPORT_MIN_BYTES logical bytes, total
+# allocated size within the $STAGE_INSTALLER_APP_BYTES staging
+# budget, codesign against the Apple anchor, spctl execute.
+mm_verify_installer_app() { # $1 app, $2 where
+  MM_VERIFY_ERROR=""
+  [ -d "$1" ] && [ ! -L "$1" ] || { MM_VERIFY_ERROR="Installer app ($2) is not a real folder at $1."; return 1; }
+  case "$1" in
+    *"/Install macOS Monterey.app") : ;;
+    *) MM_VERIFY_ERROR="Installer app path ($2) '$1' is not 'Install macOS Monterey.app'. Refusing any other installer."; return 1 ;;
+  esac
+  INSTALLER_APP_VER=$(app_short_version "$1")
+  case "$INSTALLER_APP_VER" in
+    "$INSTALLER_APP_VERSION"|"$TARGET_OS") : ;;
+    *) MM_VERIFY_ERROR="Installer app version ($2) is '${INSTALLER_APP_VER:-unreadable}', not the pinned Monterey $TARGET_OS (build $TARGET_BUILD) installer app version $INSTALLER_APP_VERSION. Refusing to build media from an unpinned installer."; return 1 ;;
+  esac
+  CREATEINSTALLMEDIA="$1/Contents/Resources/createinstallmedia"
+  [ -f "$CREATEINSTALLMEDIA" ] && [ ! -L "$CREATEINSTALLMEDIA" ] && [ -x "$CREATEINSTALLMEDIA" ] || { MM_VERIFY_ERROR="createinstallmedia is missing, symlinked, or not executable inside installer app ($2) $1."; return 1; }
+  _ss="$1/Contents/SharedSupport/SharedSupport.dmg"
+  [ -f "$_ss" ] && [ ! -L "$_ss" ] || { MM_VERIFY_ERROR="SharedSupport.dmg is missing or symlinked at $_ss (installer app $2). The expanded payload is incomplete; refusing it."; return 1; }
+  _ss_bytes=$(file_size "$_ss")
+  case "$_ss_bytes" in ''|*[!0-9]*) _ss_bytes=0 ;; esac
+  [ "$_ss_bytes" -ge "$SHAREDSUPPORT_MIN_BYTES" ] || { MM_VERIFY_ERROR="SharedSupport.dmg (installer app $2) is $_ss_bytes bytes, below the $SHAREDSUPPORT_MIN_BYTES-byte floor for the Monterey $TARGET_OS payload. Refusing a truncated installer."; return 1; }
+  _total=$(mm_app_total_bytes "$1") || { MM_VERIFY_ERROR="Cannot measure installer app ($2) total size at $1 with du. Refusing an unmeasured payload."; return 1; }
+  [ "$_total" -le "$STAGE_INSTALLER_APP_BYTES" ] || { MM_VERIFY_ERROR="Installer app ($2) total allocated size is $_total bytes, above the $STAGE_INSTALLER_APP_BYTES-byte staging budget. Refusing it."; return 1; }
+  echo "Verifying installer app identity ($2, Apple anchor) ..."
+  codesign --verify --deep --strict -R="anchor apple" "$1" || { MM_VERIFY_ERROR="Installer app ($2) codesign verification against the Apple anchor FAILED at $1. Refusing to build media from it."; return 1; }
+  mm_spctl_execute_gate "$1" "installer app ($2)" || return 1
+  echo "Gate installer-app: PASS ($2 $1, version $INSTALLER_APP_VER = Monterey $TARGET_OS build $TARGET_BUILD, createinstallmedia executable, SharedSupport.dmg $_ss_bytes bytes, total $_total bytes within $STAGE_INSTALLER_APP_BYTES budget, Apple anchor verified)"
+  return 0
+}
+
+# Verify OpenCore-Patcher.app at $1 ($2 = staged or destination):
+# exact bundle name, version exactly $OCLP_VERSION, command-line
+# binary present and executable, total within the
+# $STAGE_OCLP_APP_BYTES staging budget, codesign deep/strict,
+# spctl execute.
+mm_verify_oclp_app() { # $1 app, $2 where
+  MM_VERIFY_ERROR=""
+  [ -d "$1" ] && [ ! -L "$1" ] || { MM_VERIFY_ERROR="OpenCore-Patcher.app ($2) is not a real folder at $1."; return 1; }
+  case "$1" in
+    *"/OpenCore-Patcher.app") : ;;
+    *) MM_VERIFY_ERROR="OpenCore-Patcher app path ($2) '$1' is not 'OpenCore-Patcher.app'. Refusing any other app."; return 1 ;;
+  esac
+  OCLP_APP_VER=$(app_short_version "$1")
+  [ "$OCLP_APP_VER" = "$OCLP_VERSION" ] || { MM_VERIFY_ERROR="OpenCore-Patcher.app version ($2) is '${OCLP_APP_VER:-unreadable}', not the pinned $OCLP_VERSION. Refusing to proceed with an unpinned OCLP app."; return 1; }
+  [ -f "$1/Contents/MacOS/OpenCore-Patcher" ] && [ ! -L "$1/Contents/MacOS/OpenCore-Patcher" ] && [ -x "$1/Contents/MacOS/OpenCore-Patcher" ] || { MM_VERIFY_ERROR="OCLP command-line binary is missing, symlinked, or not executable inside OpenCore-Patcher.app ($2) $1. No GUI fallback exists in this package."; return 1; }
+  _total=$(mm_app_total_bytes "$1") || { MM_VERIFY_ERROR="Cannot measure OpenCore-Patcher.app ($2) total size at $1 with du. Refusing an unmeasured payload."; return 1; }
+  [ "$_total" -le "$STAGE_OCLP_APP_BYTES" ] || { MM_VERIFY_ERROR="OpenCore-Patcher.app ($2) total allocated size is $_total bytes, above the $STAGE_OCLP_APP_BYTES-byte staging budget. Refusing it."; return 1; }
+  echo "Verifying OpenCore-Patcher.app identity ($2) ..."
+  codesign --verify --deep --strict "$1" || { MM_VERIFY_ERROR="OpenCore-Patcher.app ($2) codesign verification FAILED at $1. Refusing to proceed with it."; return 1; }
+  mm_spctl_execute_gate "$1" "OpenCore-Patcher.app ($2)" || return 1
+  echo "Gate OCLP-app: PASS ($2 $1, version $OCLP_APP_VER, command-line binary executable, total $_total bytes within $STAGE_OCLP_APP_BYTES budget, codesign verified)"
+  return 0
+}
+
+# Remove one package expansion folder. The path must be exactly
+# $WORK_DIR/.expand-<name> and not a symlink; anything else is
+# refused, never followed. User removal first, sudo only if the
+# folder is not user-removable (admin prompt may appear).
+# $2 = warn makes removal failure a warning (used only after a
+# verified placement, where cleanup must not mask success; a
+# leftover expansion folder is allowed by the work-dir content
+# gate and credited in the next phase B staging budget).
+mm_remove_expand_dir() { # $1 expand dir, $2 warn (optional)
+  _warn="${2:-}"
+  _expand_fail() {
+    if [ "$_warn" = "warn" ]; then echo "WARN: $1"; return 1; fi
+    mm_fail "$1"
+  }
+  case "$1" in
+    "$WORK_DIR"/.expand-InstallAssistant|"$WORK_DIR"/.expand-OpenCore-Patcher) : ;;
+    *) _expand_fail "Refusing to remove unexpected expansion path $1. Nothing was changed by this step."; return 1 ;;
+  esac
+  if [ -L "$WORK_DIR" ]; then _expand_fail "Staging work dir $WORK_DIR is a symlink. Refusing expansion writes through a redirect."; return 1; fi
+  if [ -L "$1" ]; then _expand_fail "Expansion path $1 is a symlink. Refusing to follow or remove through a redirect; move it aside by hand and re-run."; return 1; fi
+  [ -e "$1" ] || return 0
+  if [ ! -d "$1" ]; then _expand_fail "Expansion path $1 exists and is not a folder. Refusing to remove it; move it aside by hand and re-run."; return 1; fi
+  rm -rf "$1" 2>/dev/null
+  if [ -e "$1" ]; then
+    echo "Removing expansion folder $1 needs admin rights (admin password prompt is expected) ..."
+    if [ -L "$1" ]; then _expand_fail "Expansion path $1 became a symlink. Refusing sudo removal through a redirect."; return 1; fi
+    if ! sudo rm -rf "$1"; then _expand_fail "Cannot remove expansion folder $1. Report exactly."; return 1; fi
+  fi
+  if [ -e "$1" ]; then _expand_fail "Expansion folder $1 is still present after removal. Refusing to expand over it."; return 1; fi
+  return 0
+}
+
+# Unique dated sibling name for move-aside: $1 base path,
+# $2 tag (previous/failed). Prints a path that does not exist.
+mm_aside_name() {
+  _aside="$1.$2-$(date +%Y%m%d-%H%M%S)"
+  _n=2
+  while [ -e "$_aside" ] || [ -L "$_aside" ]; do
+    _aside="$1.$2-$(date +%Y%m%d-%H%M%S)-$_n"
+    _n=$(( _n + 1 ))
+  done
+  printf '%s' "$_aside"
+}
+
+# Move $1 to $2 (same volume rename expected). User move first;
+# sudo only when the destination folder is not user-writable.
+mm_move_path() { # $1 from, $2 to, $3 label
+  if mv "$1" "$2" 2>/dev/null; then return 0; fi
+  [ -e "$1" ] || return 1
+  echo "$3 needs admin rights (admin password prompt is expected) ..."
+  sudo mv "$1" "$2"
+}
+
+# Stage one app from its pinned package without running package
+# scripts. $1 pkg, $2 bundle name, $3 destination app,
+# $4 label, $5 expansion folder name (.expand-*),
+# $6 verify function. Sets STAGED_BACKUP (empty when no
+# pre-existing destination app). STOPs via mm_fail on any
+# defect, with the prior destination app restored or intact and
+# no EFI/carve/media change made by this step.
+mm_stage_app_from_pkg() {
+  _pkg="$1"; _bundle="$2"; _dest="$3"; _label="$4"; _expand="$WORK_DIR/$5"; _verify="$6"
+  STAGED_BACKUP=""
+  mm_recheck_staging_targets
+  mm_remove_expand_dir "$_expand"
+  echo "Expanding pinned $_label package payload without running package scripts: pkgutil --expand-full $_pkg $_expand (no admin password for expansion) ..."
+  pkgutil --expand-full "$_pkg" "$_expand" || mm_fail "$_label package expansion failed. The destination app at $_dest was not touched and no volume or media change was made. Report the output above exactly."
+  [ -d "$_expand" ] && [ ! -L "$_expand" ] || mm_fail "$_label expansion folder $_expand is missing or a symlink after pkgutil --expand-full. The destination app at $_dest was not touched."
+  _matches=$(find "$_expand" -name "$_bundle" -type d -prune -print 2>/dev/null)
+  _count=0
+  if [ -n "$_matches" ]; then
+    _count=$(printf '%s\n' "$_matches" | grep -c .)
+  fi
+  [ "$_count" = 1 ] || mm_fail "$_label expanded payload holds $_count folders named '$_bundle' under $_expand, expected exactly 1. Refusing to guess which bundle is the pinned app. The destination app at $_dest was not touched and no media was created. Matches: ${_matches:-none}"
+  _staged="$_matches"
+  echo "Gate expanded-bundle: PASS ($_label bundle located exactly once at $_staged)"
+  if ! "$_verify" "$_staged" "staged"; then
+    mm_fail "$MM_VERIFY_ERROR STOP before placement: the destination app at $_dest was not touched, the expanded payload is left at $_expand for inspection, and no volume or media change was made."
+  fi
+  _parent=$(dirname "$_dest")
+  if [ ! -d "$_parent" ]; then
+    mkdir -p "$_parent" 2>/dev/null
+    if [ ! -d "$_parent" ]; then
+      echo "Creating destination folder $_parent needs admin rights (admin password prompt is expected) ..."
+      sudo mkdir -p "$_parent" || mm_fail "Cannot create destination folder $_parent for $_label. The staged app is left at $_staged; no volume or media change was made."
+    fi
+  fi
+  [ -d "$_parent" ] && [ ! -L "$_parent" ] || mm_fail "Destination folder $_parent is not a real folder. Refusing placement of $_label through a redirect. The staged app is left at $_staged."
+  mm_recheck_staging_targets
+  if [ -e "$_dest" ] || [ -L "$_dest" ]; then
+    [ ! -L "$_dest" ] || mm_fail "Pre-existing destination $_dest is a symlink. Refusing to move or replace through a redirect. The staged app is left at $_staged."
+    STAGED_BACKUP=$(mm_aside_name "$_dest" "previous")
+    echo "Pre-existing $_dest found; moving it aside to $STAGED_BACKUP (never merged, never deleted; a pre-existing app never bypasses the pin) ..."
+    mm_move_path "$_dest" "$STAGED_BACKUP" "Moving the pre-existing $_label app aside" || mm_fail "Cannot move pre-existing $_dest aside to $STAGED_BACKUP. The pre-existing app is left in place and no media was created."
+    [ -e "$STAGED_BACKUP" ] && [ ! -e "$_dest" ] || mm_fail "Move-aside of $_dest did not read back cleanly (backup $STAGED_BACKUP). STOP before placement; report exactly."
+  fi
+  echo "Placing verified $_label app at $_dest (admin password prompt may appear if the destination folder is not user-writable) ..."
+  if ! mm_move_path "$_staged" "$_dest" "Placing the $_label app"; then
+    if [ ! -e "$_dest" ]; then
+      echo "Rename into place failed; copying with ditto instead ..."
+      ditto "$_staged" "$_dest" 2>/dev/null || { echo "Copying the $_label app into place needs admin rights (admin password prompt is expected) ..."; sudo ditto "$_staged" "$_dest"; }
+    fi
+  fi
+  if [ ! -d "$_dest" ]; then
+    if [ -n "$STAGED_BACKUP" ] && [ -e "$STAGED_BACKUP" ] && [ ! -e "$_dest" ]; then
+      mm_move_path "$STAGED_BACKUP" "$_dest" "Restoring the prior $_label app" || true
+    fi
+    mm_fail "Placing the $_label app at $_dest failed. Any prior app was restored to $_dest where possible (backup: ${STAGED_BACKUP:-none}); the staged app is left at $_staged and no media was created. Report exactly."
+  fi
+  if ! "$_verify" "$_dest" "destination"; then
+    _failed=$(mm_aside_name "$_dest" "failed")
+    echo "Destination verification failed; moving the placed app aside to $_failed and restoring any prior app ..."
+    mm_move_path "$_dest" "$_failed" "Moving the failed $_label app aside" || mm_fail "$MM_VERIFY_ERROR Destination app at $_dest also could not be moved aside to $_failed. STOP; report both paths exactly. No media was created."
+    if [ -n "$STAGED_BACKUP" ] && [ -e "$STAGED_BACKUP" ]; then
+      mm_move_path "$STAGED_BACKUP" "$_dest" "Restoring the prior $_label app" || mm_fail "$MM_VERIFY_ERROR The failed app was moved to $_failed, but restoring the prior app from $STAGED_BACKUP to $_dest failed. STOP; report both paths exactly. No media was created."
+      mm_fail "$MM_VERIFY_ERROR STOP: the placed app was moved aside to $_failed and the prior app was restored to $_dest. No volume or media change was made."
+    fi
+    mm_fail "$MM_VERIFY_ERROR STOP: the placed app was moved aside to $_failed; there was no prior app to restore. No volume or media change was made."
+  fi
+  mm_remove_expand_dir "$_expand" warn || echo "WARN: expansion folder $_expand was left in place after verified placement; it is package staging only and the next phase B run removes and recreates it."
+  if [ -n "$STAGED_BACKUP" ]; then
+    echo "Gate staged-placement: PASS ($_label app verified at $_dest; prior app retained at $STAGED_BACKUP, never deleted by this package)"
+  else
+    echo "Gate staged-placement: PASS ($_label app verified at $_dest; no pre-existing app was present)"
+  fi
 }
 
 # Rig-layout inventory, space gate, and staging plan (0.2.2).

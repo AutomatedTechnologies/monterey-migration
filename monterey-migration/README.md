@@ -1,4 +1,4 @@
-# macOS Monterey Migration — MacBookAir5,2 (0.2.6, testing)
+# macOS Monterey Migration — MacBookAir5,2 (0.2.7, testing)
 
 Detroit Automation Academy tooling for one machine: the MacBook Air
 (13-inch, Mid 2012), model MacBookAir5,2, 4 GB RAM, Intel HD
@@ -89,7 +89,26 @@ mechanism: the zip carries mode 0100755 for every .command
 (gate-asserted on the assembled bytes), and the launcher
 restores +x on the bundled scripts before opening Terminal, so
 an extractor that drops Unix modes cannot strand the menu.
-The verdict is the owner's read-back.
+Phase B 0.2.6 then stopped on the rig 2026-12-25 after every
+gate passed and ARM/OVERRIDE/MontereyInstaller were typed:
+installing the pinned InstallAssistant.pkg onto the external
+HFS+ staging volume failed running the package scripts ("An
+error occurred while running scripts from the package
+InstallAssistant.pkg"). No volume or media change was made.
+Staging both pinned packages through their install scripts
+onto a non-boot volume was the design defect. 0.2.7 is the
+remedy: phase B expands each pinned package payload script-free
+with `pkgutil --expand-full` into an expansion folder inside
+the staging work dir on external1TB (no package scripts, no
+admin password for expansion), locates the app bundle exactly
+once in the expanded payload, verifies it in staging, places
+it with any pre-existing destination app moved aside to a
+dated .previous- name (never merged or deleted), and verifies
+destination identity again — all before the OpenCore build,
+EFI install, installer-partition carve, or media creation, so
+any staging failure STOPs with the prior app restored or
+intact and no volume or media change. The verdict is the
+owner's read-back.
 
 ## The rig layout this package verifies (2026-12-20 inventory)
 
@@ -194,9 +213,18 @@ never on the Monterey volume:
   2026-12-20); the dry run prints the exact path and route
 - Installer app: `/Volumes/external1TB/Applications/Install macOS Monterey.app`
 - OpenCore-Patcher.app: `/Volumes/external1TB/Library/Application Support/Dortania/OpenCore-Patcher.app`
-  (the pinned package installs the real app there and creates an
-  Applications alias; phase B uses the real Dortania path, never
-  the alias, so A/B re-runs after a first phase B are not stranded)
+  (phase B places the verified app there by script-free package
+  expansion; no Applications alias is created by staging and
+  phase B never uses or gates on an alias path, so A/B re-runs
+  are not stranded by one)
+- Expansion folders `.expand-InstallAssistant` and
+  `.expand-OpenCore-Patcher` inside the work dir during phase B
+  staging only; removed after verified placement, removed and
+  recreated at the next phase B staging if a stopped run left
+  one (its measured size is credited in the phase B staging
+  budget). A moved-aside prior app stays beside its destination
+  as `<app>.previous-<date-time>`; this package never deletes
+  it.
 - OpenCore build output: `Build-Folder/OpenCore-Build` inside
   the resolved staging work dir
 - A copy of MontereyMigration.app in the work dir, so phases E
@@ -277,9 +305,18 @@ Monterey is provisioned stop plainly: run phase S first.
   no other volume is ever auto-picked, and no Disk Utility
   step is assigned. After ARM and a second typed confirmation
   naming the exact installer partition, phase B re-verifies
-  both artifacts, installs the pinned installer app and
-  OpenCore-Patcher.app to external1TB staging and gates their
-  versions, builds OpenCore with the OCLP command line
+  both artifacts, stages the pinned installer app and
+  OpenCore-Patcher.app onto external1TB by script-free package
+  expansion (pkgutil --expand-full; package scripts never run;
+  each app located exactly once in its expanded payload,
+  verified in staging — installer app version 17.7.61 for
+  Monterey 12.7.6 build 21H1320, createinstallmedia executable,
+  SharedSupport.dmg at or above 8,000,000,000 bytes, total
+  within budget, Apple codesign anchor, spctl execute;
+  OpenCore-Patcher.app version exactly 2.5.1 — placed with any
+  pre-existing app moved aside to a dated .previous- name, and
+  verified again at the destination), builds OpenCore with the
+  OCLP command line
   (`--build --model MacBookAir5,2 --disable_sip
   --disable_smb`), gates the built config.plist semantics
   (SecureBootModel Disabled, csr-active-config bytes 03080000)
@@ -400,11 +437,15 @@ typed OVERRIDE, logged in the state file.
 
 ## Known limits, stated
 
-- Whether the pinned distribution packages accept a non-boot
-  target volume (`installer -target /Volumes/external1TB` for
-  both InstallAssistant.pkg and OpenCore-Patcher.pkg in phase B)
-  is rig-unproven; version gates after install fail closed
-  either way.
+- Script-free expansion staging (pkgutil --expand-full of both
+  pinned packages in phase B, 0.2.7) is rig-unproven until it
+  runs; the 0.2.6 package-script staging route failed on the
+  rig and is removed. Staged and destination identity gates
+  fail closed either way. Admin password prompts in phase B
+  are expected for the EFI install, the installer partition
+  carve and mount, and createinstallmedia, and may appear when
+  placing a verified app if its destination folder is not
+  user-writable; expansion itself needs none.
 - The OCLP analytics opt-out phases B/E attempt
   (`DisableCrashAndAnalyticsReporting`) is best-effort, not
   proven: the preference may not flush before OCLP reads it.

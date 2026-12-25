@@ -5,13 +5,22 @@
 # owner to phase S first. After ARM (and a second typed
 # confirmation naming the exact installer partition), this phase:
 #   1. re-verifies both phase A artifacts (pins + signatures),
-#   2. installs the pinned InstallAssistant.pkg over any pre-existing
-#      app at the staging installer-app path, and verifies its
-#      identity (exact name, pinned app version for Monterey 12.7.6
-#      build 21H1320, createinstallmedia present, Apple anchor),
-#   3. installs the pinned OpenCore-Patcher.pkg over any pre-existing
-#      app at the staging OpenCore-Patcher.app path, verifies its
-#      version is exactly 2.5.1, builds OpenCore with the OCLP
+#   2. expands the pinned InstallAssistant.pkg payload script-free
+#      (pkgutil --expand-full, no package scripts, no admin
+#      password for expansion), locates Install macOS
+#      Monterey.app exactly once in the expanded payload, verifies
+#      its identity in staging (exact name, pinned app version
+#      for Monterey 12.7.6 build 21H1320, createinstallmedia
+#      executable, SharedSupport.dmg at or above the stated floor,
+#      total within staging budget, Apple anchor, spctl), then
+#      places it at the staging installer-app path — any
+#      pre-existing app moved aside to a dated .previous- name,
+#      never merged or deleted — and verifies destination
+#      identity again,
+#   3. stages OpenCore-Patcher.app from the pinned
+#      OpenCore-Patcher.pkg the same script-free way, verifies
+#      its version is exactly 2.5.1 in staging and again at the
+#      destination, builds OpenCore with the OCLP
 #      command line (--build --model MacBookAir5,2 --disable_sip
 #      --disable_smb; both flags are required, see the build block
 #      below; no OCLP GUI anywhere in this package), gates the
@@ -21,10 +30,22 @@
 #      the verified layout inventory (mount, copy, hash read-back,
 #      unmount — the same transfer OCLP install.py performs),
 # Staging is gated before ARM (mm_staging_plan) and always on
-# external1TB: both apps under /Volumes/external1TB/Applications
-# with installer -target /Volumes/external1TB, never on the
-# internal Catalina container with its about 12.7 GB not allocated
-# and never on the Monterey volume.
+# external1TB: expansion folders inside the staging work dir,
+# installer app under /Volumes/external1TB/Applications and
+# OpenCore-Patcher.app under its Library/Application
+# Support/Dortania folder, never on the internal Catalina
+# container with its about 12.7 GB not allocated and never on
+# the Monterey volume. 0.2.7 remedy: 0.2.6 staged both apps by
+# running the pinned packages' install scripts against the
+# external HFS+ volume and the InstallAssistant.pkg scripts
+# failed on the rig 2026-12-25 after every gate passed; package
+# scripts are never run for staging now. Staging precedes the
+# EFI install, the carve, and media creation, so any staging
+# failure STOPs with no volume or media change. Admin password
+# prompts are expected for the EFI install, the installer
+# partition carve and mount, and createinstallmedia, and may
+# appear when placing a verified app if its destination folder
+# is not user-writable; expansion itself needs none.
 #   4. creates the installer-media partition on the external
 #      1 TB disk already in play — no removable device is
 #      required, asked for, or accepted. The Monterey APFS
@@ -136,14 +157,14 @@ echo "Phase A artifacts expected in $WORK_DIR on $STAGING_ROUTE (presence and pi
 [ -f "$OCLP_PKG" ] && [ ! -L "$OCLP_PKG" ] && [ "$(file_size "$OCLP_PKG")" = "$OCLP_SIZE" ] || mm_fail "OpenCore-Patcher.pkg is missing, symlinked, or not the pinned $OCLP_SIZE bytes at $OCLP_PKG. Run phase A first. Nothing was changed."
 [ -f "$INSTALLER_PKG" ] && [ ! -L "$INSTALLER_PKG" ] && [ "$(file_size "$INSTALLER_PKG")" = "$INSTALLER_SIZE" ] || mm_fail "InstallAssistant.pkg is missing, symlinked, or not the pinned $INSTALLER_SIZE bytes at $INSTALLER_PKG. Run phase A first. Nothing was changed."
 echo "Gate artifacts-present: PASS (both pinned packages present at exact size in $WORK_DIR)"
-echo "Installer app will be staged at $INSTALLER_APP (installer -target $INSTALL_TARGET); OpenCore-Patcher.app at $OCLP_APP."
+echo "Installer app will be staged at $INSTALLER_APP and OpenCore-Patcher.app at $OCLP_APP, both by script-free pkgutil --expand-full of the pinned packages inside $WORK_DIR, verified in staging before placement; package scripts never run and expansion needs no admin password."
 VOLUME_PLAN="reuse the existing Monterey volume $VOLUME_ID in container $VOLUME_CONTAINER (target volume never erased)"
 if [ "$INST_PLAN" = "carve" ]; then
   MEDIA_PLAN="shrink Monterey container $MON_CONTAINER (physical store $MON_PHYS_ID) to ${NEW_CEILING_GB} GB, adding one ${INSTALLER_PART_GB} GB JHFS+ partition named $INSTALLER_PART_NAME on external disk $EXT_WHOLE, then ERASE that partition only as Monterey installer media"
 else
   MEDIA_PLAN="ERASE the existing installer partition $INST_PART_ID named '$INST_CONFIRM_NAME' on external disk $EXT_WHOLE only, as Monterey installer media"
 fi
-if ! mm_arm "install the Monterey installer app to $INSTALLER_APP and OpenCore-Patcher.app to $OCLP_APP (staging route $STAGING_ROUTE), build OpenCore by command line for $EXPECTED_MODEL and install it to EFI partition $EXT_EFI_ID on external physical disk $EXT_WHOLE, $MEDIA_PLAN, and $VOLUME_PLAN. No removable device is used. The internal disk, external1TB stack, Ubuntu stack, and booters are not touched; external1TB writes are the staged apps, the OpenCore build folder, and a copy of MontereyMigration.app for phases E and D."; then
+if ! mm_arm "stage the Monterey installer app to $INSTALLER_APP and OpenCore-Patcher.app to $OCLP_APP by script-free expansion of the pinned packages (staging route $STAGING_ROUTE; any pre-existing app moved aside to a dated .previous- name, never deleted), build OpenCore by command line for $EXPECTED_MODEL and install it to EFI partition $EXT_EFI_ID on external physical disk $EXT_WHOLE, $MEDIA_PLAN, and $VOLUME_PLAN. Admin password prompts are expected for the EFI install, the installer partition carve and mount, and createinstallmedia, and may appear when placing a verified app if its destination folder is not user-writable. No removable device is used. The internal disk, external1TB stack, Ubuntu stack, and booters are not touched; external1TB writes are the expansion folders (removed after placement), the staged apps and any moved-aside prior apps, the OpenCore build folder, and a copy of MontereyMigration.app for phases E and D."; then
   exit 0
 fi
 printf "Second confirmation: type the exact installer partition name %s to authorize erasing that partition only: " "$INST_CONFIRM_NAME"
@@ -159,51 +180,28 @@ mm_verify_oclp_signature "$OCLP_PKG"
 mm_verify_pin "$INSTALLER_PKG" "$INSTALLER_SIZE" 1 "$INSTALLER_SHA1" "InstallAssistant.pkg"
 mm_verify_installer_signature "$INSTALLER_PKG"
 
-# --- Install the Monterey installer app ---
-# Always install the pinned package, over any pre-existing app: a
-# pre-existing installer app never skips the pinned install, and its
-# version is gated below before any media is created.
-if [ -d "$INSTALLER_APP" ]; then
-  echo "Pre-existing $INSTALLER_APP found; installing the pinned InstallAssistant.pkg over it (a pre-existing app never bypasses the pin)."
-fi
-mm_recheck_staging_targets
-echo "Installing pinned InstallAssistant.pkg to $INSTALL_TARGET (admin password prompt is expected) ..."
-sudo installer -pkg "$INSTALLER_PKG" -target "$INSTALL_TARGET" || mm_fail "InstallAssistant.pkg installation failed. No volume or media change was made."
-[ -d "$INSTALLER_APP" ] || mm_fail "Installer app not present at $INSTALLER_APP after package install. STOP."
-case "$INSTALLER_APP" in
-  *"/Install macOS Monterey.app") : ;;
-  *) mm_fail "Installer app path '$INSTALLER_APP' is not 'Install macOS Monterey.app'. Refusing any other installer." ;;
-esac
-# Installer app version gate: the Install macOS Monterey.app bundle
-# version for Monterey $TARGET_OS (build $TARGET_BUILD) is
-# $INSTALLER_APP_VERSION (Apple versions the installer app itself in
-# the 17.x series, not 12.x). Accept that exact bundle version, or an
-# exact $TARGET_OS string; anything else, or an unreadable version,
-# STOPs before media creation.
-INSTALLER_APP_VER=$(app_short_version "$INSTALLER_APP")
-case "$INSTALLER_APP_VER" in
-  "$INSTALLER_APP_VERSION"|"$TARGET_OS") : ;;
-  *) mm_fail "Installer app version is '${INSTALLER_APP_VER:-unreadable}', not the pinned Monterey $TARGET_OS (build $TARGET_BUILD) installer app version $INSTALLER_APP_VERSION. STOP — refusing to build media from an unpinned installer. No media was created." ;;
-esac
+# --- Stage the Monterey installer app, script-free ---
+# Always stage from the pinned package: a pre-existing installer
+# app never skips the pin, and it is moved aside to a dated
+# .previous- name, never merged or deleted. Expansion,
+# exactly-one bundle location, staged verification, placement,
+# and destination re-verification are mm_stage_app_from_pkg in
+# lib/common.sh; any failure STOPs here, before the OpenCore
+# build, EFI install, carve, or media creation.
+mm_stage_app_from_pkg "$INSTALLER_PKG" "Install macOS Monterey.app" "$INSTALLER_APP" "InstallAssistant" ".expand-InstallAssistant" mm_verify_installer_app
 CREATEINSTALLMEDIA="$INSTALLER_APP/Contents/Resources/createinstallmedia"
-[ -x "$CREATEINSTALLMEDIA" ] || mm_fail "createinstallmedia is missing or not executable inside $INSTALLER_APP. STOP."
-echo "Verifying installer app identity (Apple anchor) ..."
-codesign --verify --deep --strict -R="anchor apple" "$INSTALLER_APP" || mm_fail "Installer app codesign verification against the Apple anchor FAILED. STOP — refusing to build media from it."
-echo "Gate installer-app: PASS ($INSTALLER_APP, version $INSTALLER_APP_VER = Monterey $TARGET_OS build $TARGET_BUILD, Apple anchor verified)"
+[ -x "$CREATEINSTALLMEDIA" ] || mm_fail "createinstallmedia is missing or not executable inside $INSTALLER_APP after verified placement. STOP. No media was created."
 
-# --- Install OpenCore Patcher app (command line only) ---
-# Always install the pinned package, over any pre-existing app, then
-# gate the app version exactly; existence alone never passes.
-if [ -d "$OCLP_APP" ]; then
-  echo "Pre-existing $OCLP_APP found; installing the pinned OpenCore-Patcher.pkg over it (a pre-existing app never bypasses the pin)."
-fi
-mm_recheck_staging_targets
-echo "Installing pinned OpenCore-Patcher.pkg to $INSTALL_TARGET (admin password prompt is expected) ..."
-sudo installer -pkg "$OCLP_PKG" -target "$INSTALL_TARGET" || mm_fail "OpenCore-Patcher.pkg installation failed. Installer media was not created."
-[ -d "$OCLP_APP" ] || mm_fail "OpenCore-Patcher.app not present at $OCLP_APP after package install. STOP."
-OCLP_APP_VER=$(app_short_version "$OCLP_APP")
-[ "$OCLP_APP_VER" = "$OCLP_VERSION" ] || mm_fail "OpenCore-Patcher.app version is '${OCLP_APP_VER:-unreadable}', not the pinned $OCLP_VERSION. STOP — refusing to proceed with an unpinned OCLP app. No media was created."
-echo "Gate OCLP-app: PASS ($OCLP_APP, version $OCLP_APP_VER; OpenCore build and EFI install follow here by command line)"
+# --- Stage OpenCore Patcher app, script-free (command line only) ---
+# Same mechanism, same failure class: the pinned package payload
+# is expanded without running its scripts, verified in staging
+# (version exactly $OCLP_VERSION), placed with any pre-existing
+# app moved aside, and verified again at the destination. The
+# privileged helper and Applications alias the package scripts
+# would create are not created by staging and are not needed
+# here; phase E installs the pinned package onto the Monterey
+# system volume, where the helper is required.
+mm_stage_app_from_pkg "$OCLP_PKG" "OpenCore-Patcher.app" "$OCLP_APP" "OpenCore-Patcher" ".expand-OpenCore-Patcher" mm_verify_oclp_app
 
 
 # --- Build OpenCore by command line, install to external EFI ---
@@ -478,6 +476,6 @@ echo "Gate target-volume: PASS ('$TARGET_VOLUME' verified in $VOLUME_CONTAINER, 
 
 echo "Disk layout of external whole disk $EFI_WHOLE (OpenCore is on its EFI partition $EFI_ID):"
 diskutil list "$EFI_WHOLE" 2>/dev/null || true
-mm_state "PHASE_B_READY container=$VOLUME_CONTAINER boot_container=$BOOT_CONTAINER volume=$TARGET_VOLUME volume_id=$VOLUME_ID installer_partition=$INST_PART_ID installer_volume=\"$INSTALLER_MEDIA_NAME\" space_route=$SPACE_ROUTE staging_route=$STAGING_ROUTE work_dir=\"$WORK_DIR\" installer_app=\"$INSTALLER_APP\" oclp_app=\"$OCLP_APP\" install_target=\"$INSTALL_TARGET\" efi_partition=$EFI_ID boot_whole=$BOOT_WHOLE external_whole=$EFI_WHOLE internal_whole=$INTERNAL_WHOLE"
+mm_state "PHASE_B_READY container=$VOLUME_CONTAINER boot_container=$BOOT_CONTAINER volume=$TARGET_VOLUME volume_id=$VOLUME_ID installer_partition=$INST_PART_ID installer_volume=\"$INSTALLER_MEDIA_NAME\" space_route=$SPACE_ROUTE staging_route=$STAGING_ROUTE work_dir=\"$WORK_DIR\" installer_app=\"$INSTALLER_APP\" oclp_app=\"$OCLP_APP\" efi_partition=$EFI_ID boot_whole=$BOOT_WHOLE external_whole=$EFI_WHOLE internal_whole=$INTERNAL_WHOLE"
 echo "Phase B resolved: OpenCore installed to external EFI $EFI_ID, installer media ready on partition $INST_PART_ID ('$INSTALLER_MEDIA_NAME') on the external 1 TB disk, '$TARGET_VOLUME' volume ready. No removable device was used."
 echo "Next: PHASE-C.md — boot selection only. No OCLP GUI step exists. Do not improvise past a stop condition."
